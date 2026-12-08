@@ -65,6 +65,7 @@ export function normalizeTrafficConfig(raw, fallbackAccountId = null) {
       google: String(step?.google || '').trim() || null,
       metaLabel: String(step?.metaLabel || '').trim() || null,
       googleLabel: String(step?.googleLabel || '').trim() || null,
+      posthog: POSTHOG_EVENT.test(String(step?.posthog || '').trim()) ? String(step.posthog).trim() : null,
     }))]));
   return {
     metaAccounts,
@@ -74,6 +75,34 @@ export function normalizeTrafficConfig(raw, fallbackAccountId = null) {
     funnels,
     campaignAudience: sanitizeKeyMap(config.campaignAudience),
     boostedOverride: sanitizeKeyMap(config.boostedOverride),
+    ...normalizeConversionSource(config),
+  };
+}
+
+/* ─────────────────────── Fonte das conversões ─────────────────────── */
+
+export const POSTHOG_HOSTS = ['https://eu.posthog.com', 'https://us.posthog.com'];
+const POSTHOG_EVENT = /^[\w$.:\- ]{1,100}$/;
+const CAMPAIGN_KEY = /^(meta|google):\d{1,30}$/;
+
+/**
+ * 'meta' (padrão): conversões das próprias plataformas (Meta e Google Ads).
+ * 'posthog': conversões = pessoas únicas no PostHog, lidas pela Edge Function posthog-conversions.
+ * aliases: valor de utm_campaign → campanha, para UTMs que não são o ID nem o nome.
+ */
+function normalizeConversionSource(config) {
+  const raw = config.posthog && typeof config.posthog === 'object' ? config.posthog : {};
+  const host = String(raw.host || '').replace(/\/+$/, '');
+  const aliases = Object.fromEntries(Object.entries(sanitizeKeyMap(raw.aliases))
+    .map(([alias, key]) => [String(alias).replaceAll('+', ' ').trim().toLowerCase().slice(0, 200), String(key)])
+    .filter(([alias, key]) => alias && CAMPAIGN_KEY.test(key)));
+  return {
+    conversionSource: config.conversionSource === 'posthog' ? 'posthog' : 'meta',
+    posthog: {
+      host: POSTHOG_HOSTS.includes(host) ? host : POSTHOG_HOSTS[0],
+      projectId: /^\d{1,12}$/.test(String(raw.projectId || '')) ? String(raw.projectId) : '',
+      aliases,
+    },
   };
 }
 

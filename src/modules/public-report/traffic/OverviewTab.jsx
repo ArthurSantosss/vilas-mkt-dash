@@ -1,12 +1,14 @@
-import { fmtMoney, fmtCount, fmtRate, fmtInt, ratio, funnelSteps, spendFor } from '../../../shared/utils/trafficMetrics';
-import { Delta, Note } from './ui';
+import {
+  fmtMoney, fmtCount, fmtRate, fmtInt, ratio, funnelSteps, spendFor, usesPosthog, posthogFunnelSteps,
+} from '../../../shared/utils/trafficMetrics';
+import { ConversionSource, ConversionStatus, Delta, Note } from './ui';
 
 const PLATFORM_LABEL = { meta: 'Meta', google: 'Google' };
 // Cada etapa estreita 20% da largura; a borda de baixo de uma encosta no topo da próxima.
 // O recuo lateral do texto (% da largura do funil) acompanha a inclinação.
 const STEP_SHRINK = 20;
 
-function FunnelStep({ step, prev, index, prevStep, spend, prevSpend, platformSpend }) {
+function FunnelStep({ step, prev, index, prevStep, spend, prevSpend, platformSpend, posthog }) {
   const width = 100 - index * STEP_SHRINK;
   const inset = ((STEP_SHRINK / 2) / width) * 100;
   const cost = ratio(spend, step.total);
@@ -33,7 +35,7 @@ function FunnelStep({ step, prev, index, prevStep, spend, prevSpend, platformSpe
       </div>
       <div className="tr-fdetail">
         <span className="tr-row" style={{ justifyContent: 'center' }}>
-          <span>Custo por conversão <strong>{fmtMoney(cost)}</strong></span>
+          <span>{posthog ? 'Custo por pessoa' : 'Custo por conversão'} <strong>{fmtMoney(cost)}</strong></span>
           <Delta metric="costPer" current={cost} previous={prevCost} />
         </span>
         {platforms.length === 1 && (
@@ -41,18 +43,27 @@ function FunnelStep({ step, prev, index, prevStep, spend, prevSpend, platformSpe
         )}
         {platforms.length > 1 && platforms.map(([platform, data]) => (
           <span className="tr-platform-line" key={platform}>
-            <span>{PLATFORM_LABEL[platform]} · {data.label}:</span>
+            <span>{PLATFORM_LABEL[platform]}{posthog ? ' (UTM)' : ` · ${data.label}`}:</span>
             <strong>{fmtCount(data.value)}</strong>
             <span>· {fmtMoney(ratio(platformSpend[platform], data.value))} cada</span>
             <Delta metric="conversions" current={data.value} previous={prev?.byPlatform?.[platform]?.value} />
           </span>
         ))}
+        {posthog && (
+          <span className="tr-platform-line" title="Pessoas com este evento cuja UTM não corresponde a nenhuma campanha do relatório (outras origens, orgânico, direto).">
+            <span>Outros / orgânico:</span>
+            <strong>{fmtCount(step.others)}</strong>
+            <Delta metric="conversions" current={step.others} previous={prev?.others} />
+          </span>
+        )}
       </div>
     </>
   );
 }
 
-function FunnelCard({ audience, index, steps, prevSteps, spend, prevSpend, platformSpend, scoped }) {
+function FunnelCard({ audience, index, steps, prevSteps, spend, prevSpend, platformSpend, scoped, conversions }) {
+  const posthog = conversions?.source === 'posthog';
+  const unavailable = posthog && conversions.status !== 'ok';
   const first = steps[0]?.total;
   const last = steps[steps.length - 1]?.total;
   return (
@@ -65,9 +76,10 @@ function FunnelCard({ audience, index, steps, prevSteps, spend, prevSpend, platf
         {scoped ? 'Gasto das campanhas deste funil' : 'Gasto considerado'}: <strong>{fmtMoney(spend)}</strong>
         <Delta metric="spend" current={spend} previous={prevSpend} />
       </p>
-      {!steps.length && <p className="tr-muted">Nenhum evento configurado para este funil nesta plataforma.</p>}
+      {unavailable && <ConversionStatus conversions={conversions} />}
+      {!unavailable && !steps.length && <p className="tr-muted">Nenhum evento configurado para este funil nesta plataforma.</p>}
       <div className="tr-funnel-body">
-        {steps.map((step, i) => (
+        {!unavailable && steps.map((step, i) => (
           <FunnelStep
             key={step.label}
             step={step}
@@ -77,10 +89,11 @@ function FunnelCard({ audience, index, steps, prevSteps, spend, prevSpend, platf
             spend={spend}
             prevSpend={prevSpend}
             platformSpend={platformSpend}
+            posthog={posthog}
           />
         ))}
       </div>
-      {steps.length > 1 && (
+      {!unavailable && steps.length > 1 && (
         <p className="tr-funnel-foot">
           Da 1ª à última etapa: <strong>{fmtRate(ratio(last, first))}</strong>
         </p>
@@ -170,9 +183,16 @@ export default function OverviewTab({ m }) {
         </div>
       )}
 
-      <div className="tr-between" style={{ marginTop: 40 }}>
+      <div className="tr-between" style={{ marginTop: 40, gap: 12, flexWrap: 'wrap' }}>
         <h2 className="tr-subtitle tr-subtitle-lg">Funis</h2>
+        <ConversionSource conversions={m.conversions} />
       </div>
+      {usesPosthog(m) && (
+        <Note>
+          Conversões contadas no PostHog como pessoas únicas no período (fuso da Bahia), atribuídas à campanha pela UTM.
+          O custo por pessoa é o gasto das campanhas do funil ÷ pessoas únicas daquela etapa.
+        </Note>
+      )}
       {m.audiences.length > 0 && (
         <Note>
           Cada funil conta só o gasto e as conversões das campanhas ligadas a ele.
@@ -188,8 +208,13 @@ export default function OverviewTab({ m }) {
               audience={audience}
               index={index}
               scoped={m.audiences.length > 0}
-              steps={funnelSteps(m.funnels[audience.id], view.totals, channel, status)}
-              prevSteps={funnelSteps(m.funnels[audience.id], view.prevTotals, channel, status)}
+              steps={usesPosthog(m)
+                ? posthogFunnelSteps(m.funnels[audience.id], m.conversions, 'cur', audience.id, channel)
+                : funnelSteps(m.funnels[audience.id], view.totals, channel, status)}
+              prevSteps={usesPosthog(m)
+                ? posthogFunnelSteps(m.funnels[audience.id], m.conversions, 'prev', audience.id, channel)
+                : funnelSteps(m.funnels[audience.id], view.prevTotals, channel, status)}
+              conversions={m.conversions}
               spend={m.allOk ? spendFor(view.totals, channel) : null}
               prevSpend={m.allOk ? spendFor(view.prevTotals, channel) : null}
               platformSpend={{ meta: m.metaOk ? view.totals.meta.spend : null, google: m.googleOk ? view.totals.google.spend : null }}

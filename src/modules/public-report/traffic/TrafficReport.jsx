@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PRESETS, PLATFORMS, presetRange, matchPreset, previousRange, todayIn, daysBetween, readPlatform,
-  rangeTouchesToday, fmtDayMonth, fmtUpdatedAt, buildTrafficModel,
+  rangeTouchesToday, fmtDayMonth, fmtUpdatedAt, buildTrafficModel, campaignsForMatching,
 } from '../../../shared/utils/trafficMetrics';
+import { fetchPosthogConversions } from './posthogApi';
 import { getAgencyLabel } from '../../../shared/utils/agencyLogo';
 import DateRangePicker from './DateRangePicker';
 import OverviewTab from './OverviewTab';
@@ -58,6 +59,7 @@ function TodayNotice({ m, todayOnly }) {
         {!todayOnly && <li>O período anterior está completo e o atual ainda não, então a variação tende a parecer pior até o fim do dia.</li>}
         {m.hasMeta && <li>Meta: gasto, impressões, cliques e conversões de hoje chegam com atraso e ainda podem ser revisados pela plataforma.</li>}
         {m.hasGoogle && <li>Google Ads: os números de hoje aparecem com algumas horas de atraso; parcela de impressões e taxas de topo podem ficar vazias (“—”) até o dia seguinte.</li>}
+        {m.conversions.source === 'posthog' && <li>PostHog: conversões em tempo real (atualizadas a cada minuto); eventos de hoje ainda podem chegar com alguns segundos de atraso.</li>}
         {m.hasInstagram && <li>Instagram: seguidores ganhos hoje só são liberados amanhã; visualizações e interações de hoje são parciais.</li>}
       </ul>
     </div>
@@ -105,7 +107,45 @@ export default function TrafficReport({ source, share = null, embedded = false, 
     ? { available: false, reason: `Não foi possível ler o Instagram: ${instagram.error.message}` }
     : instagram.data?.instagram || null), [instagram.error, instagram.data]);
 
-  const model = useMemo(() => (core.data ? buildTrafficModel(core.data, ig, igLoading, platform) : null), [core.data, ig, igLoading, platform]);
+  // Conversões do PostHog: consulta ao abrir (e a cada minuto com hoje no período), pela Edge Function.
+  const usesPosthog = core.data?.conversionSource === 'posthog';
+  const posthogShareId = source.shareKey || core.data?.shareId || null;
+  const matchingCampaigns = useMemo(() => campaignsForMatching(core.data), [core.data]);
+  const queryClient = useQueryClient();
+  const { start: rangeStart, end: rangeEnd } = range;
+  const posthogKey = ['traffic-report', sourceKey, rangeStart, rangeEnd, 'posthog', matchingCampaigns.map(c => c.key).join(',')];
+  const posthog = useQuery({
+    queryKey: posthogKey,
+    queryFn: () => fetchPosthogConversions({ shareId: posthogShareId, range: { start: rangeStart, end: rangeEnd }, campaigns: matchingCampaigns }),
+    enabled: usesPosthog && Boolean(posthogShareId),
+    staleTime: 60_000,
+    refetchInterval: live ? 60_000 : false,
+    retry: 1,
+  });
+  // Botão "Atualizar": pede à função para ignorar o cache (ela respeita um mínimo de 10 s).
+  const [manual, setManual] = useState({ refreshing: false, error: null });
+  const refreshPosthog = async () => {
+    setManual({ refreshing: true, error: null });
+    try {
+      const data = await fetchPosthogConversions({ shareId: posthogShareId, range: { start: rangeStart, end: rangeEnd }, campaigns: matchingCampaigns, refresh: true });
+      queryClient.setQueryData(posthogKey, data);
+      setManual({ refreshing: false, error: null });
+    } catch (error) {
+      setManual({ refreshing: false, error });
+    }
+  };
+  const conversions = (() => {
+    if (!usesPosthog) return { source: 'meta', status: 'ok' };
+    const base = { source: 'posthog', refresh: refreshPosthog, refreshing: manual.refreshing || posthog.isFetching };
+    const error = manual.error || posthog.error;
+    if (!posthogShareId) return { ...base, status: 'error', reason: 'Crie o link do cliente para ativar as conversões do PostHog.' };
+    if (error) return { ...base, status: 'error', reason: error.message };
+    if (!posthog.data) return { ...base, status: 'loading' };
+    return { ...base, status: 'ok', data: posthog.data, fetchedAt: posthog.data.fetchedAt };
+  })();
+
+  // Sem useMemo manual: o React Compiler memoriza (conversions é recriado a cada render).
+  const model = core.data ? buildTrafficModel(core.data, ig, igLoading, platform, conversions) : null;
 
   const visibleTabs = TABS.filter(tab => {
     if (!model) return tab.id === 'visao-geral';

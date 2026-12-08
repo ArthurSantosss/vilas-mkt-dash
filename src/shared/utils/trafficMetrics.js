@@ -255,6 +255,63 @@ export function funnelSteps(steps, totals, channel, { metaOk = true, googleOk = 
   });
 }
 
+/* ───────────────────── Conversões do PostHog ───────────────────── */
+
+export const usesPosthog = (m) => m?.conversions?.source === 'posthog';
+
+/** Etapa válida: tem nome e evento na fonte usada pelo relatório. */
+export function isValidStep(step, source = 'meta') {
+  if (!step?.label) return false;
+  return source === 'posthog' ? Boolean(step.posthog) : Boolean(step.meta || step.google);
+}
+
+/**
+ * Pessoas únicas de um recorte já contado pela Edge Function (nunca somado aqui).
+ * period: 'cur' | 'prev'. null quando o PostHog não respondeu.
+ */
+export function posthogCount(conversions, period, event, dim) {
+  if (conversions?.status !== 'ok' || !event || !dim) return null;
+  const counts = period === 'prev' ? conversions.data?.previous : conversions.data?.current;
+  return counts?.[event]?.[dim] ?? 0;
+}
+
+/** Recorte do PostHog para um funil (público) e canal ('all' | 'meta' | 'google'). */
+export function posthogScopeDim(audienceId, channel = 'all') {
+  const scope = audienceId === ALL_AUDIENCES ? 'assigned' : `aud:${audienceId}`;
+  if (channel === 'all') return scope;
+  return audienceId === ALL_AUDIENCES ? `assignedp:${channel}` : `audp:${audienceId}|${channel}`;
+}
+
+/**
+ * Funil com conversões do PostHog: cada número é a contagem própria de pessoas únicas
+ * daquele recorte (total do funil, por plataforma via UTM e "outros / orgânico").
+ */
+export function posthogFunnelSteps(steps, conversions, period, audienceId, channel) {
+  const platforms = channel === 'all' ? ['meta', 'google'] : [channel];
+  return (steps || []).filter(step => isValidStep(step, 'posthog')).map(step => ({
+    label: step.label,
+    event: step.posthog,
+    total: posthogCount(conversions, period, step.posthog, posthogScopeDim(audienceId, channel)),
+    byPlatform: Object.fromEntries(platforms.map(platform => [platform, {
+      event: step.posthog,
+      label: step.posthog,
+      value: posthogCount(conversions, period, step.posthog, posthogScopeDim(audienceId, platform)),
+    }])),
+    others: posthogCount(conversions, period, step.posthog, 'outros'),
+  }));
+}
+
+/** Campanhas do relatório (atual e anterior) para casar com as UTMs no PostHog. */
+export function campaignsForMatching(core) {
+  const list = [
+    ...(core?.meta?.current || []), ...(core?.meta?.previous || []),
+    ...(core?.google?.current?.campaigns || []), ...(core?.google?.previous?.campaigns || []),
+  ];
+  const byKey = new Map();
+  for (const campaign of list) if (campaign?.key && !byKey.has(campaign.key)) byKey.set(campaign.key, { key: campaign.key, name: campaign.name || '' });
+  return [...byKey.values()];
+}
+
 export function spendFor(totals, channel) {
   if (channel === 'meta') return totals.meta.spend;
   if (channel === 'google') return totals.google.spend;
@@ -323,7 +380,7 @@ export const rangeTouchesToday = (range, today) => range.end >= today;
  * platform: 'all' | 'meta' | 'google'. Com uma plataforma escolhida, a outra sai do
  * modelo inteiro (totais, árvore de campanhas, funis e abas).
  */
-export function buildTrafficModel(core, ig = null, igLoading = false, platform = 'all') {
+export function buildTrafficModel(core, ig = null, igLoading = false, platform = 'all', conversions = null) {
   const availableMeta = core.meta?.accounts || [];
   const availableGoogle = core.google?.accounts || [];
   const wanted = readPlatform(platform);
@@ -354,6 +411,8 @@ export function buildTrafficModel(core, ig = null, igLoading = false, platform =
     totals: channelTotals(cur),
     prevTotals: channelTotals(prev),
     ig, igLoading,
+    // source 'meta' = conversões das plataformas; 'posthog' = pessoas únicas no PostHog.
+    conversions: conversions || { source: 'meta', status: 'ok' },
     failures: [
       ...metaAccounts.filter(a => !a.ok).map(a => `Meta (${a.id}): ${a.error}`),
       ...googleAccounts.filter(a => !a.ok).map(a => `Google Ads (${a.id}): ${a.error}`),

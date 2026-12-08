@@ -1,4 +1,4 @@
-import { compare, toneFor, deltaText } from '../../../shared/utils/trafficMetrics';
+import { compare, toneFor, deltaText, TZ } from '../../../shared/utils/trafficMetrics';
 
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' };
 
@@ -24,6 +24,11 @@ export const Icon = {
   Clock: () => (
     <svg viewBox="0 0 24 24" className="tr-icon" aria-hidden="true" {...stroke}>
       <circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" />
+    </svg>
+  ),
+  Refresh: () => (
+    <svg viewBox="0 0 24 24" className="tr-icon" aria-hidden="true" {...stroke}>
+      <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" />
     </svg>
   ),
   Info: () => (
@@ -80,4 +85,37 @@ export function AudienceTag({ audiences, id }) {
   const index = audiences.findIndex(a => a.id === id);
   if (index < 0) return null;
   return <span className={`tr-tag ${index === 0 ? 'a0' : index === 1 ? 'a1' : 'plain'}`}>{audiences[index].label}</span>;
+}
+
+const timeFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+
+/** "Fonte: PostHog · atualizado às HH:MM" com botão de atualizar (só quando a fonte é o PostHog). */
+export function ConversionSource({ conversions }) {
+  if (conversions?.source !== 'posthog') return null;
+  const time = conversions.fetchedAt ? timeFmt.format(new Date(conversions.fetchedAt)) : null;
+  return (
+    <div className="tr-row tr-conv-source" style={{ gap: 10, flexWrap: 'wrap' }}>
+      <span className="tr-badge">
+        Fonte: PostHog{time ? ` · atualizado às ${time}` : conversions.status === 'loading' ? ' · carregando…' : ''}
+      </span>
+      {conversions.refresh && (
+        <button type="button" className="tr-btn tr-noprint" onClick={conversions.refresh} disabled={conversions.refreshing}>
+          <Icon.Refresh />
+          {conversions.refreshing ? 'Atualizando…' : 'Atualizar'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Bloco de conversões quando o PostHog está carregando ou não respondeu. */
+export function ConversionStatus({ conversions }) {
+  if (conversions?.source !== 'posthog' || conversions.status === 'ok') return null;
+  if (conversions.status === 'loading') return <p className="tr-muted">Carregando conversões do PostHog…</p>;
+  return (
+    <div className="tr-alert" role="status">
+      <p><strong>Conversões indisponíveis no momento.</strong></p>
+      {conversions.reason && <p style={{ opacity: 0.8 }}>{conversions.reason}</p>}
+    </div>
+  );
 }

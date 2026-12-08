@@ -104,6 +104,7 @@ async function buildReport({ cacheKey, config, section, range, today, clientLabe
       audiences: config.audiences,
       funnels: config.funnels,
       hasInstagram: Boolean(config.instagramUserId),
+      conversionSource: config.conversionSource,
       meta,
       google,
     };
@@ -179,7 +180,8 @@ async function handlePlatform(req, res, action) {
       config: normalizeTrafficConfig(saved), section, range, today,
       clientLabel: saved.name, agency: saved.agency,
     });
-    return res.status(200).json(payload);
+    // O painel consulta o PostHog pelo link do cliente (mesma validação do link público).
+    return res.status(200).json({ ...payload, shareId: saved.shareId || null });
   }
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido' });

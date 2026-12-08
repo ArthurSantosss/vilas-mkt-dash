@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
   derive, sumTotals, metaCampaignTotals, fmtMoney, fmtInt, fmtRate, fmtCount, ratio, fmtFrequency, ALL_AUDIENCES,
+  isValidStep, posthogCount, posthogScopeDim, usesPosthog,
 } from '../../../shared/utils/trafficMetrics';
-import { AudienceTag, Delta, Icon, Note, Segmented } from './ui';
+import { AudienceTag, ConversionSource, ConversionStatus, Delta, Icon, Note, Segmented } from './ui';
 
-const validSteps = (funnel) => (funnel || []).filter(step => step.label && (step.meta || step.google)).slice(0, 3);
+const validSteps = (funnel, source) => (funnel || []).filter(step => isValidStep(step, source)).slice(0, 3);
 
 /**
  * "Ambas": cada coluna junta a etapa de mesma posição de cada funil; cada campanha conta
@@ -14,11 +15,11 @@ const validSteps = (funnel) => (funnel || []).filter(step => step.label && (step
  * "Ambas": uma coluna por tipo de conversão dos funis, contada em todas as campanhas.
  * Assim aparecem as conversões cruzadas (ex.: venda numa campanha de comprador).
  */
-function distinctSteps(audiences, funnels) {
+function distinctSteps(audiences, funnels, source) {
   const byEvent = new Map();
   for (const audience of audiences) {
-    for (const step of validSteps(funnels[audience.id])) {
-      const key = `${step.meta || ''}|${step.google || ''}`;
+    for (const step of validSteps(funnels[audience.id], source)) {
+      const key = source === 'posthog' ? step.posthog : `${step.meta || ''}|${step.google || ''}`;
       if (!byEvent.has(key)) byEvent.set(key, { ...step, audienceLabel: audience.label });
     }
   }
@@ -28,7 +29,9 @@ function distinctSteps(audiences, funnels) {
   return steps.map(step => ({ ...step, label: repeated(step.label) ? `${step.label} (${step.audienceLabel})` : step.label }));
 }
 
-function eventCount(row, step, which) {
+function eventCount(row, step, which, conversions) {
+  // PostHog: cada linha tem seu próprio recorte de pessoas únicas (nada é somado).
+  if (conversions?.source === 'posthog') return row.phDim ? posthogCount(conversions, which, step.posthog, row.phDim) : null;
   const totals = which === 'cur' ? row.cur : row.prev;
   if (!totals) return null;
   if (row.platform === 'all') {
@@ -60,7 +63,9 @@ function metaOnly(totals, prevTotals, reach, prevReach) {
   };
 }
 
-function buildRows(m, reachKey) {
+/** phScope: id do funil (ou ALL_AUDIENCES) para escolher os recortes do PostHog de cada linha. */
+function buildRows(m, reachKey, phScope) {
+  const posthog = usesPosthog(m);
   const groupReach = m.metaReach?.current?.[reachKey] ?? null;
   const prevGroupReach = m.metaReach?.previous?.[reachKey] ?? null;
 
@@ -76,6 +81,7 @@ function buildRows(m, reachKey) {
       children: [...campaign.ads].sort((a, b) => b.spend - a.spend).map(ad => ({
         key: `${campaign.key}:${ad.id}`, level: 3, label: ad.name, platform: 'google', audience: campaign.audience, cur: ad, prev: prevAds.get(ad.id) || null, children: [],
       })),
+      phDim: `campaign:${campaign.key}`,
     };
   }) : [];
 
@@ -86,6 +92,7 @@ function buildRows(m, reachKey) {
       key: campaign.key, level: 2, label: campaign.name, platform: 'meta', audience: campaign.audience,
       cur: metaCampaignTotals(campaign), prev: prev ? metaCampaignTotals(prev) : null,
       ...metaOnly(metaCampaignTotals(campaign), prev ? metaCampaignTotals(prev) : null, campaign.reach, prev?.reach),
+      phDim: `campaign:${campaign.key}`,
       children: [...campaign.ads].sort((a, b) => b.spend - a.spend).map(ad => {
         const prevAd = prevAds.get(ad.id) || null;
         return {
@@ -103,9 +110,11 @@ function buildRows(m, reachKey) {
 
   // Conversões por campanha, para somar eventos de funis diferentes na opção "Ambas".
   const channels = [];
-  if (m.hasGoogle) channels.push({ key: 'ch:google', level: 1, label: 'Google Ads', platform: 'google', cur: googleTotals, prev: prevGoogleTotals, children: googleChildren });
+  if (m.hasGoogle) channels.push({ key: 'ch:google', level: 1, label: 'Google Ads', platform: 'google', cur: googleTotals, prev: prevGoogleTotals, children: googleChildren, phDim: posthogScopeDim(phScope, 'google') });
   const metaFields = metaOnly(metaTotals, prevMetaTotals, groupReach, prevGroupReach);
-  if (m.hasMeta) channels.push({ key: 'ch:meta', level: 1, label: 'Meta', platform: 'meta', cur: metaTotals, prev: prevMetaTotals, ...metaFields, children: metaChildren });
+  if (m.hasMeta) channels.push({ key: 'ch:meta', level: 1, label: 'Meta', platform: 'meta', cur: metaTotals, prev: prevMetaTotals, ...metaFields, children: metaChildren, phDim: posthogScopeDim(phScope, 'meta') });
+  // Pessoas cuja UTM não casa com nenhuma campanha do relatório: sem gasto, só conversões.
+  if (posthog) channels.push({ key: 'ch:outros', level: 1, label: 'Outros / orgânico', platform: 'outros', cur: null, prev: null, ...metaOnly(null, null), children: [], phDim: 'outros' });
 
   const total = m.allOk ? sumTotals([googleTotals, metaTotals].filter(Boolean)) : null;
   const prevTotal = m.allOk ? sumTotals([prevGoogleTotals, prevMetaTotals].filter(Boolean)) : null;
@@ -114,6 +123,7 @@ function buildRows(m, reachKey) {
     cur: total, prev: prevTotal,
     // No Total, alcance, frequência e página de destino são só do Meta.
     ...(m.hasMeta && total ? metaFields : metaOnly(null, null)),
+    phDim: posthogScopeDim(phScope, m.platform === 'all' ? 'all' : m.platform),
     parts: { meta: metaTotals, google: googleTotals },
     prevParts: { meta: prevMetaTotals, google: prevGoogleTotals },
     children: channels,
@@ -124,7 +134,7 @@ function MetricCell({ value, delta }) {
   return <td><div className="tr-cell"><span>{value}</span>{delta}</div></td>;
 }
 
-function Row({ row, steps, open, toggle, audiences }) {
+function Row({ row, steps, open, toggle, audiences, conversions }) {
   const cur = row.cur ? derive(row.cur) : null;
   const prev = row.prev ? derive(row.prev) : null;
   const frequency = ratio(row.metaImpressions, row.reach);
@@ -155,8 +165,8 @@ function Row({ row, steps, open, toggle, audiences }) {
         <MetricCell value={fmtMoney(cur?.cpc)} delta={<Delta metric="cpc" current={cur?.cpc} previous={prev?.cpc} />} />
         <MetricCell value={fmtInt(row.lpv)} delta={<Delta metric="landingPageViews" current={row.lpv} previous={row.prevLpv} />} />
         {steps.map(step => {
-          const count = eventCount(row, step, 'cur');
-          const prevCount = eventCount(row, step, 'prev');
+          const count = eventCount(row, step, 'cur', conversions);
+          const prevCount = eventCount(row, step, 'prev', conversions);
           const cost = ratio(cur?.spend, count);
           return (
             <MetricCell
@@ -168,7 +178,7 @@ function Row({ row, steps, open, toggle, audiences }) {
         })}
       </tr>
       {isOpen && row.children.map(child => (
-        <Row key={child.key} row={child} steps={steps} open={open} toggle={toggle} audiences={audiences} />
+        <Row key={child.key} row={child} steps={steps} open={open} toggle={toggle} audiences={audiences} conversions={conversions} />
       ))}
     </>
   );
@@ -182,14 +192,15 @@ export default function CampaignsTab({ m, onPlatform }) {
   const [audienceId, setAudienceId] = useState(audiences[0].id);
   const [open, setOpen] = useState(() => new Set(['total', 'ch:google', 'ch:meta']));
   const isAll = audienceId === ALL_AUDIENCES;
+  const source = m.conversions.source;
   const steps = useMemo(
-    () => (isAll ? distinctSteps(m.audiences, m.funnels) : validSteps(m.funnels[audienceId])),
-    [isAll, m.audiences, m.funnels, audienceId],
+    () => (isAll ? distinctSteps(m.audiences, m.funnels, source) : validSteps(m.funnels[audienceId], source)),
+    [isAll, m.audiences, m.funnels, audienceId, source],
   );
   // Só as campanhas do funil escolhido (ou de todos, em "Ambas"): nada fora dos funis entra.
   const view = m.byAudience[audienceId];
   const reachKey = m.audiences.length ? `aud:${audienceId}` : 'ads';
-  const tree = useMemo(() => buildRows({ ...m, ...view }, reachKey), [m, view, reachKey]);
+  const tree = useMemo(() => buildRows({ ...m, ...view }, reachKey, audienceId), [m, view, reachKey, audienceId]);
   const audienceLabel = audiences.find(a => a.id === audienceId)?.label;
   const allLabels = m.audiences.map(a => a.label);
   const allLabelText = `${allLabels.slice(0, -1).join(', ')} e ${allLabels.at(-1)}`;
@@ -216,7 +227,9 @@ export default function CampaignsTab({ m, onPlatform }) {
           />
         )}
         {m.audiences.length > 1 && <Segmented label="Funil" options={funnelOptions} value={audienceId} onChange={setAudienceId} />}
+        <ConversionSource conversions={m.conversions} />
       </div>
+      <ConversionStatus conversions={m.conversions} />
       {m.audiences.length > 0 && (
         <Note>
           {isAll ? `Mostrando as campanhas dos funis ${allLabelText}; cada tipo de conversão tem sua coluna e conta em todas as campanhas, inclusive as de outro funil.` : `Mostrando só as campanhas do funil ${audienceLabel}.`}
@@ -241,11 +254,12 @@ export default function CampaignsTab({ m, onPlatform }) {
             </tr>
           </thead>
           <tbody>
-            <Row row={tree} steps={steps} open={open} toggle={toggle} audiences={m.audiences} />
+            <Row row={tree} steps={steps} open={open} toggle={toggle} audiences={m.audiences} conversions={m.conversions} />
           </tbody>
         </table>
       </div>
       {m.hasMeta && <Note>Alcance, frequência e visualizações da página de destino só existem no Meta: nas linhas do Google aparecem como “—” e o Total mostra o número do Meta. Alcance conta pessoas únicas no período, sem somar campanhas.</Note>}
+      {usesPosthog(m) && <Note>Conversões = pessoas únicas no PostHog, atribuídas pela UTM da campanha; cada linha é contada à parte, por isso a soma das campanhas pode passar do total (a mesma pessoa chega por mais de uma). Anúncios mostram “—” nas conversões. “Outros / orgânico” reúne quem não veio de nenhuma campanha do relatório.</Note>}
       {!steps.length && <Note>Nenhum evento de funil configurado para este funil; as colunas de conversão ficam ocultas.</Note>}
     </>
   );

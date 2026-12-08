@@ -6,7 +6,18 @@ import { useMetaAds } from '../../contexts/MetaAdsContext';
 import { useGoogleAds } from '../../contexts/GoogleAdsContext';
 
 const DEFAULT_AUDIENCES = [{ id: 'comprador', label: 'Comprador' }, { id: 'vendedor', label: 'Vendedor' }];
-const EMPTY_STEPS = () => [0, 1, 2].map(() => ({ label: '', meta: '', google: '', metaLabel: '', googleLabel: '' }));
+const EMPTY_STEPS = () => [0, 1, 2].map(() => ({ label: '', meta: '', google: '', metaLabel: '', googleLabel: '', posthog: '' }));
+const POSTHOG_HOSTS = [
+  { id: 'https://eu.posthog.com', label: 'PostHog EU (eu.posthog.com)' },
+  { id: 'https://us.posthog.com', label: 'PostHog US (us.posthog.com)' },
+];
+
+/** { 'reel_vendedor': 'meta:123' } → { 'meta:123': 'reel_vendedor' } para editar por campanha. */
+function aliasesByCampaign(aliases) {
+  const out = {};
+  for (const [alias, key] of Object.entries(aliases || {})) out[key] = out[key] ? `${out[key]}, ${alias}` : alias;
+  return out;
+}
 
 const input = 'w-full rounded-lg border border-border bg-bg/40 px-3 py-2 text-sm text-text-primary placeholder:text-text-secondary/60 focus:border-primary/40 focus:outline-none';
 const sectionTitle = 'mb-2 text-xs font-semibold uppercase tracking-wider text-text-secondary';
@@ -42,6 +53,10 @@ function normalizeInitial(initial) {
     funnels,
     campaignAudience: config.campaignAudience || {},
     boostedOverride: config.boostedOverride || {},
+    conversionSource: config.conversionSource === 'posthog' ? 'posthog' : 'meta',
+    posthogHost: config.posthog?.host || POSTHOG_HOSTS[0].id,
+    posthogProjectId: config.posthog?.projectId || '',
+    utmAliases: aliasesByCampaign(config.posthog?.aliases),
   };
 }
 
@@ -145,15 +160,22 @@ export default function TrafficReportConfig({ initial = null, onClose, onSaved }
     setSaving(true);
     setError(null);
     try {
+      const { posthogHost, posthogProjectId, utmAliases, ...rest } = config;
+      const aliases = {};
+      for (const [key, text] of Object.entries(utmAliases)) {
+        for (const alias of String(text || '').split(',').map(a => a.trim()).filter(Boolean)) aliases[alias] = key;
+      }
       const clean = {
-        ...config,
+        ...rest,
         instagramUserId: config.instagramUserId.trim() || null,
+        posthog: { host: posthogHost, projectId: posthogProjectId.trim(), aliases },
         funnels: Object.fromEntries(funnelIds.map(id => [id, (config.funnels[id] || []).map(step => ({
           label: step.label.trim(),
           meta: step.meta || null,
           google: step.google || null,
           metaLabel: step.meta ? (step.metaLabel || step.meta) : null,
           googleLabel: step.google ? (step.googleLabel || step.google) : null,
+          posthog: String(step.posthog || '').trim() || null,
         }))])),
       };
       const saved = await saveTrafficConfig(clean);
@@ -219,7 +241,33 @@ export default function TrafficReportConfig({ initial = null, onClose, onSaved }
           </div>
 
           <div>
-            <p className={sectionTitle}>Funis (até 3 etapas cada, um evento por plataforma)</p>
+            <p className={sectionTitle}>Fonte das conversões</p>
+            <div className="grid gap-2 md:grid-cols-3">
+              <select className={input} value={config.conversionSource} onChange={e => setConfig(prev => ({ ...prev, conversionSource: e.target.value }))}>
+                <option value="meta">Meta / Google Ads (eventos das plataformas)</option>
+                <option value="posthog">PostHog (pessoas únicas, por UTM)</option>
+              </select>
+              {config.conversionSource === 'posthog' && (
+                <>
+                  <select className={input} value={config.posthogHost} onChange={e => setConfig(prev => ({ ...prev, posthogHost: e.target.value }))}>
+                    {POSTHOG_HOSTS.map(host => <option key={host.id} value={host.id}>{host.label}</option>)}
+                  </select>
+                  <input className={input} placeholder="Project ID (ex.: 136419)" value={config.posthogProjectId}
+                    onChange={e => setConfig(prev => ({ ...prev, posthogProjectId: e.target.value.replace(/\D/g, '') }))} />
+                </>
+              )}
+            </div>
+            {config.conversionSource === 'posthog' && (
+              <p className="mt-2 text-xs text-text-secondary">
+                Gasto, impressões e cliques continuam vindo do Meta e do Google. As conversões passam a ser pessoas únicas no PostHog,
+                atribuídas pela utm_campaign (ID ou nome da campanha, ou um apelido abaixo). O project ID também precisa estar liberado na
+                função do servidor. O link do cliente precisa existir para o painel mostrar essas conversões.
+              </p>
+            )}
+          </div>
+
+          <div>
+            <p className={sectionTitle}>Funis (até 3 etapas cada, um evento por plataforma{config.conversionSource === 'posthog' ? ' e o evento do PostHog' : ''})</p>
             {!options && <p className="mb-2 text-xs text-text-secondary">Carregue as campanhas e eventos para escolher os eventos de conversão.</p>}
             <div className="space-y-4">
               {config.audiences.map((audience, audienceIndex) => (
@@ -234,7 +282,7 @@ export default function TrafficReportConfig({ initial = null, onClose, onSaved }
                     )}
                   </div>
                   {(config.funnels[audience.id] || EMPTY_STEPS()).map((step, index) => (
-                    <div key={index} className="mb-2 grid gap-2 md:grid-cols-3">
+                    <div key={index} className={`mb-2 grid gap-2 ${config.conversionSource === 'posthog' ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
                       <input className={input} placeholder={`Etapa ${index + 1} (nome que o cliente vê)`} value={step.label}
                         onChange={e => updateStep(audience.id, index, { label: e.target.value })} />
                       <select className={input} value={step.meta || ''} onChange={e => {
@@ -266,6 +314,10 @@ export default function TrafficReportConfig({ initial = null, onClose, onSaved }
                         {step.google && !googleEvents.some(ev => ev.key === step.google) && <option value={step.google}>{step.google}</option>}
                         {googleEvents.map(ev => <option key={ev.key} value={ev.key}>Google: {ev.label}</option>)}
                       </select>
+                      {config.conversionSource === 'posthog' && (
+                        <input className={input} placeholder="Evento PostHog (ex.: sell_cta_clicked)" value={step.posthog || ''}
+                          onChange={e => updateStep(audience.id, index, { posthog: e.target.value.trim(), ...(!step.label.trim() && e.target.value.trim() ? { label: e.target.value.trim() } : {}) })} />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -305,6 +357,13 @@ export default function TrafficReportConfig({ initial = null, onClose, onSaved }
                           <option value="">Sem funil</option>
                           {config.audiences.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
                         </select>
+                      )}
+                      {config.conversionSource === 'posthog' && (
+                        <input className="w-40 rounded-lg border border-border bg-bg/40 px-2 py-1 text-xs text-text-primary placeholder:text-text-secondary/60"
+                          title="Outros valores de utm_campaign que pertencem a esta campanha (separe por vírgula). O ID e o nome já casam sozinhos."
+                          placeholder="utm extra (opcional)"
+                          value={config.utmAliases[campaign.key] || ''}
+                          onChange={e => setConfig(prev => ({ ...prev, utmAliases: { ...prev.utmAliases, [campaign.key]: e.target.value } }))} />
                       )}
                     </div>
                   );

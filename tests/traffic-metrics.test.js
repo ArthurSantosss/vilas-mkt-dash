@@ -4,6 +4,7 @@ import {
   previousRange, presetRange, compare, toneFor, deltaText, derive, sumTotals,
   channelTotals, funnelSteps, fmtMoney, fmtRate, fmtDayMonth, fmtDDMMYY,
   buildTrafficModel, rangeTouchesToday, matchPreset,
+  posthogFunnelSteps, posthogScopeDim, campaignsForMatching, isValidStep, ALL_AUDIENCES,
 } from '../src/shared/utils/trafficMetrics.js';
 import { normalizeTrafficConfig, isBoostedCampaign, customConversionEvent, previousRange as serverPreviousRange } from '../api/_traffic-report-data.js';
 import { validateRange, sanitizeSavedConfig } from '../api/traffic-report.js';
@@ -96,7 +97,7 @@ test('config do link é normalizada e o intervalo validado', () => {
   }, '999');
   assert.deepEqual(config.metaAccounts, ['act_999']);
   assert.deepEqual(config.googleAccounts, ['1234567890']);
-  assert.deepEqual(config.funnels.comprador, [{ label: 'Simular', meta: 'lead', google: null, metaLabel: null, googleLabel: null }]);
+  assert.deepEqual(config.funnels.comprador, [{ label: 'Simular', meta: 'lead', google: null, metaLabel: null, googleLabel: null, posthog: null }]);
   assert.deepEqual(Object.keys(normalizeTrafficConfig({}).funnels), ['geral']);
   assert.equal(validateRange('2026-09-17', '2026-10-03', '2026-10-20'), null);
   assert.match(validateRange('2026-10-21', '2026-10-22', '2026-10-20'), /futuro/);
@@ -200,4 +201,53 @@ test('plataforma única pode ser escolhida; plataforma sem conta volta para toda
   assert.equal(buildTrafficModel(core, null, false, 'meta').platform, 'meta');
   assert.equal(buildTrafficModel(core, null, false, 'google').platform, 'all');
   assert.deepEqual(buildTrafficModel(core).platformAccounts, { meta: true, google: false });
+});
+
+test('fonte PostHog: config normalizada, host só oficial e apelidos de UTM validados', () => {
+  const config = normalizeTrafficConfig({
+    metaAccounts: ['act_1'],
+    audiences: [{ id: 'vendedor', label: 'Vendedor' }],
+    funnels: { vendedor: [{ label: 'Clique', posthog: 'sell_cta_clicked' }, { label: 'Mau', posthog: "x'); DROP" }] },
+    conversionSource: 'posthog',
+    posthog: { host: 'https://evil.example.com', projectId: '136419', aliases: { ' Reel_Vendedor ': 'meta:120247944566490284', ruim: 'act_1' } },
+  });
+  assert.equal(config.conversionSource, 'posthog');
+  assert.equal(config.posthog.host, 'https://eu.posthog.com');
+  assert.equal(config.posthog.projectId, '136419');
+  assert.deepEqual(config.posthog.aliases, { reel_vendedor: 'meta:120247944566490284' });
+  assert.equal(config.funnels.vendedor[0].posthog, 'sell_cta_clicked');
+  assert.equal(config.funnels.vendedor[1].posthog, null);
+  assert.equal(normalizeTrafficConfig({ metaAccounts: ['act_1'] }).conversionSource, 'meta');
+});
+
+test('funil PostHog usa a contagem própria de cada recorte, sem somar', () => {
+  const conversions = {
+    source: 'posthog',
+    status: 'ok',
+    data: {
+      current: { sell: { 'aud:v': 10, 'audp:v|meta': 7, 'audp:v|google': 4, outros: 3, assigned: 12 } },
+      previous: { sell: { 'aud:v': 5 } },
+    },
+  };
+  const [step] = posthogFunnelSteps([{ label: 'Clique', posthog: 'sell' }], conversions, 'cur', 'v', 'all');
+  // 7 + 4 = 11 ≠ 10: a mesma pessoa veio pelas duas plataformas, e o total não é a soma.
+  assert.equal(step.total, 10);
+  assert.equal(step.byPlatform.meta.value, 7);
+  assert.equal(step.byPlatform.google.value, 4);
+  assert.equal(step.others, 3);
+  assert.equal(posthogFunnelSteps([{ label: 'Clique', posthog: 'sell' }], conversions, 'cur', 'v', 'meta')[0].total, 7);
+  assert.equal(posthogFunnelSteps([{ label: 'Clique', posthog: 'sell' }], conversions, 'prev', 'v', 'all')[0].byPlatform.meta.value, 0);
+  assert.equal(posthogScopeDim(ALL_AUDIENCES, 'google'), 'assignedp:google');
+  // PostHog fora do ar: nada de número, e nunca volta para a Meta.
+  const down = posthogFunnelSteps([{ label: 'Clique', posthog: 'sell' }], { source: 'posthog', status: 'error' }, 'cur', 'v', 'all');
+  assert.equal(down[0].total, null);
+  assert.equal(isValidStep({ label: 'Clique', meta: 'lead' }, 'posthog'), false);
+});
+
+test('campanhas para casar UTM juntam período atual e anterior, sem repetir', () => {
+  const list = campaignsForMatching({
+    meta: { current: [{ key: 'meta:1', name: 'A' }], previous: [{ key: 'meta:1', name: 'A' }, { key: 'meta:2', name: 'B' }] },
+    google: { current: { campaigns: [{ key: 'google:9', name: 'G' }] }, previous: { campaigns: [] } },
+  });
+  assert.deepEqual(list.map(c => c.key), ['meta:1', 'meta:2', 'google:9']);
 });
