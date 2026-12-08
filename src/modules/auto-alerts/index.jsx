@@ -1,33 +1,15 @@
 import { useAlerts } from '../../contexts/AlertsContext';
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo } from 'react';
 import {
   Bell, AlertTriangle, TrendingDown, DollarSign, Trash2,
-  CheckCircle2, CreditCard, Send, MessageSquareX,
-  Settings, ChevronDown, ChevronUp, Loader2, SlidersHorizontal, Repeat, Activity
+  CheckCircle2, CreditCard, MessageSquareX,
+  Settings, ChevronDown, ChevronUp, SlidersHorizontal, Repeat, Activity
 } from 'lucide-react';
-import { useMetaAds } from '../../contexts/MetaAdsContext';
-import {
-  AUTO_ALERT_REMINDER_HOURS,
-} from '../../shared/constants/autoAlerts';
-
-function loadBalances() {
-  try {
-    return JSON.parse(localStorage.getItem('meta_balances')) || [];
-  } catch {
-    return [];
-  }
-}
 
 export default function AutoAlerts() {
-  const { balances: contextBalances } = useMetaAds();
   const { alerts: sharedAlerts, thresholds, updateThreshold, monitoredCount, error: alertsError } = useAlerts();
   const [showSettings, setShowSettings] = useState(false);
   const [dismissedIds, setDismissedIds] = useState(new Set());
-
-  const balances = useMemo(() => {
-    if (contextBalances && contextBalances.length > 0) return contextBalances;
-    return loadBalances();
-  }, [contextBalances]);
 
   const handleThresholdChange = (key, value) => { if (value !== '') updateThreshold(key, Number(value)); };
   const allAlerts = useMemo(() => sharedAlerts.map(alert => ({ ...alert, type: alert.category, icon: Bell })), [sharedAlerts]);
@@ -39,36 +21,6 @@ export default function AutoAlerts() {
 
   const dangerCount = visibleAlerts.filter(a => a.severity === 'danger').length;
   const warningCount = visibleAlerts.filter(a => a.severity === 'warning').length;
-
-  // ── Scheduled reminders now handled by Vercel Cron (api/cron/slack-alerts.js) ──
-
-  // ── Send balance summary to Slack ──
-  const [sendingBalances, setSendingBalances] = useState(false);
-  const [balanceSent, setBalanceSent] = useState(false);
-
-  const handleSendBalances = useCallback(async () => {
-    if (balances.length === 0) return;
-    setSendingBalances(true);
-    setBalanceSent(false);
-
-    try {
-      const response = await fetch('/api/alerts/send-balances', {
-        method: 'POST',
-      });
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        throw new Error(payload?.error || `Resumo de saldos retornou ${response.status}`);
-      }
-
-      setBalanceSent(true);
-      setTimeout(() => setBalanceSent(false), 3000);
-    } catch (err) {
-      console.error('[AutoAlerts] Erro ao enviar saldos para Slack:', err);
-    } finally {
-      setSendingBalances(false);
-    }
-  }, [balances]);
 
   const severityConfig = {
     danger: { bg: 'bg-danger/10', border: 'border-danger/20', text: 'text-danger', badge: 'bg-danger/15 text-danger border-danger/30' },
@@ -141,16 +93,6 @@ export default function AutoAlerts() {
               </>
             )}
 
-            {/* Send balances to Slack */}
-            <button
-              onClick={handleSendBalances}
-              disabled={sendingBalances || balances.length === 0}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#4A154B]/10 text-[#E01E5A] border border-[#E01E5A]/20 hover:bg-[#4A154B]/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Enviar resumo de saldos ao Slack"
-            >
-              {sendingBalances ? <Loader2 size={14} className="animate-spin" /> : balanceSent ? <CheckCircle2 size={14} /> : <Send size={14} />}
-              {balanceSent ? 'Enviado!' : 'Saldos → Slack'}
-            </button>
           </div>
         </div>
       </div>
@@ -315,23 +257,6 @@ export default function AutoAlerts() {
             ))}
           </div>
 
-          {/* Reminder schedule */}
-          <div className="p-3 rounded-lg bg-primary/5 border border-primary/10">
-            <div className="flex items-center gap-2 mb-2">
-              <Bell size={14} className="text-primary-light" />
-              <span className="text-xs font-bold text-primary-light">Lembretes no Slack</span>
-            </div>
-            <p className="text-xs text-text-secondary">
-              Briefing diário às 7h (Bahia). Condições novas ou agravadas são enviadas às 12h:
-            </p>
-            <div className="flex flex-wrap gap-1.5 mt-2">
-              {AUTO_ALERT_REMINDER_HOURS.map(h => (
-                <span key={h} className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-bg border border-border text-text-secondary">
-                  {h}h
-                </span>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
     </div>

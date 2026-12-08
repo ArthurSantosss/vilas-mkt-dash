@@ -25,31 +25,8 @@
       ]
     }
   ],
-  "crons": [
-    {
-      "path": "/api/cron/slack-alerts",
-      "schedule": "0 15 * * *"
-    },
-    {
-      "path": "/api/cron/morning-briefing",
-      "schedule": "0 10 * * *"
-    }
-  ],
   "functions": {
-    "api/alerts/reports.js": {
-      "maxDuration": 300,
-      "includeFiles": "public/**"
-    },
     "api/google-ads-proxy.js": {
-      "maxDuration": 300
-    },
-    "api/assistant-chat.js": {
-      "maxDuration": 300
-    },
-    "api/cron/morning-briefing.js": {
-      "maxDuration": 300
-    },
-    "api/cron/slack-alerts.js": {
       "maxDuration": 300
     },
     "api/alerts/briefing.js": {

@@ -21,7 +21,7 @@ function readBody(req) {
 
 // Plugin de dev: executa as Serverless Functions REAIS da pasta `api/` localmente,
 // adaptando a interface do Node http para a interface estilo Vercel (req.query,
-// req.body, res.status().json()). Assim login, meta-proxy, o assistente etc.
+// req.body, res.status().json()). Assim login, meta-proxy etc.
 // funcionam no `vite dev` sem precisar do `vercel dev`.
 // O Tailwind v4 envolve tudo em @layer e usa oklch() na paleta; nada disso existe
 // no Safari 12 (iPad Air 1 / iOS 12), que descarta a folha inteira e deixa a tela

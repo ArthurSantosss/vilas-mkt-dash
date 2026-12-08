@@ -10,8 +10,6 @@ export const DEFAULT_AUTO_ALERT_THRESHOLDS = {
   google_lag_days: 2,
 };
 
-export const AUTO_ALERT_REMINDER_HOURS = [12];
-
 function normalizePositiveNumber(value, fallback) {
   const parsed = Number.parseFloat(String(value ?? ''));
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;

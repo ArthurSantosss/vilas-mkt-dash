@@ -70,9 +70,9 @@ export default function AlertsPanel({ loading, error }) {
             </label>
           ))}
         </div>
-        <p className="mt-3">Briefing no Slack às 7h; novos alertas ou agravamentos às 12h (Bahia). Valores em R$ aplicam-se às contas BRL.</p>
+        <p className="mt-3">Valores em R$ aplicam-se às contas BRL.</p>
       </details>
-      <p className="pt-3 border-t border-border/60 text-[11px] text-text-secondary">Marcar como lido não resolve a condição nem altera o envio de alertas ao Slack.</p>
+      <p className="pt-3 border-t border-border/60 text-[11px] text-text-secondary">Marcar como lido não resolve a condição.</p>
     </section>
   );
 }

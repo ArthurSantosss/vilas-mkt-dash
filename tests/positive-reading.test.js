@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { buildPositiveReading } from '../src/shared/utils/positiveReading.js';
 import { buildReportText } from '../src/shared/utils/reportText.js';
 import { googleTextData } from '../src/shared/utils/googleReports.js';
-import { instagramResolver } from '../api/_automatic-reports.js';
 
 const NEGATIVE = /ca[ií]u|ca[ií]ram|queda|piorou|diminu|recuou|reduziu|abaixo|fraco|ruim/i;
 const readingOf = text => text.split('📈 Leitura')[1].split('📍')[0];
@@ -67,14 +66,4 @@ test('Google: leitura positiva e sem variação negativa de conversões', () => 
   assert.doesNotMatch(text, /variaram/);
   assert.match(text, /Leitura da semana/);
   assert.match(text, /CTR de 5,00% está acima da referência/);
-});
-
-test('falha no Instagram não derruba o relatório; conta sem vínculo nem consulta', async () => {
-  const store = { get: async () => ({ act_1: '17841400000000001' }) };
-  const calls = [];
-  const resolve = instagramResolver(store, async (id, ranges) => { calls.push({ id, ranges }); throw new Error('sem permissão'); }, '2026-09-21');
-  assert.equal(await resolve('act_1', { since: '2026-09-14', until: '2026-09-20' }), null);
-  assert.deepEqual(calls[0].ranges.previous, { start: '2026-09-07', end: '2026-09-13' });
-  assert.equal(await resolve('act_2', { since: '2026-09-14', until: '2026-09-20' }), null);
-  assert.equal(calls.length, 1);
 });

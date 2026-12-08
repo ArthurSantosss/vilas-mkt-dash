@@ -11,7 +11,6 @@ import { createReportCache, reportScopeKey } from './reportCache';
 export const ReportSessionContext = createContext(null);
 
 export function useReportWorkspace() {
-  const meta = useMetaAds();
   const { selectedPeriod, setSelectedPeriod } = useAnalysisPeriod();
   const [platform, setPlatform] = useState('meta');
   const [selectedAgency, setSelectedAgency] = useState('__all__');

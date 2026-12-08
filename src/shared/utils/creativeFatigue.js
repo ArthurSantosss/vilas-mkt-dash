@@ -1,7 +1,7 @@
 // Detecção de fadiga de criativo (Meta Ads).
 // Compara os últimos 7 dias completos com os 7 dias anteriores, por anúncio ativo:
 // frequência alta + CTR de link caindo = público saturado, hora de trocar o criativo.
-// Módulo puro: usado pela aba Meta Ads (via proxy) e pelo cron de alertas do Slack.
+// Módulo puro: usado pela aba Meta Ads (via proxy) e pela coleta de alertas do painel.
 
 export const FATIGUE_THRESHOLDS = {
   minImpressions: 2000, // impressões mínimas na janela recente para a análise valer
