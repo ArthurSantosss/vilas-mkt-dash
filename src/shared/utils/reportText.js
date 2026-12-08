@@ -75,10 +75,9 @@ function periodDays(start, end) {
 }
 
 function header(d, { title, entityLine }) {
-  const weekly = periodDays(d.periodStart, d.periodEnd) === 7;
   return `Excelente dia pessoal!
 
-Segue o relatório ${weekly ? 'semanal' : 'do período'} 👇
+Segue relatório semanal 👇
 
 ⭐ ${title} ⭐
 
@@ -91,7 +90,7 @@ function entityLineOf(d, showCampaignName, campaignNames) {
   return showCampaignName && d.campaignName ? `📌 Campanha: ${d.campaignName}\n` : '';
 }
 
-/** Linhas do Instagram vinculado, dentro de "Alcance e entrega". Só mostra o que a API entregou. */
+/** Linhas do Instagram vinculado, no fim das métricas. Só mostra o que a API entregou. */
 function instagramLines(instagram) {
   if (!instagram) return '';
   const lines = [];
@@ -125,15 +124,14 @@ const metaReadingInput = (d, objective) => d && ({
 
 function metaResultLines(d, objective) {
   const conversations = `➡️ Conversas iniciadas: ${formatNumber(d.conversations)}`;
-  const clicks = `➡️ Cliques no link: ${formatNumber(d.clicks)}`;
   const engagements = `➡️ Engajamentos com a publicação: ${formatNumber(d.engagements)}`;
   if (objective === 'clicks') {
-    return [clicks, `➡️ Custo por clique: ${formatCurrency(d.clicks > 0 ? d.spend / d.clicks : 0)}`, engagements];
+    return [`➡️ Custo por clique: ${formatCurrency(d.clicks > 0 ? d.spend / d.clicks : 0)}`, engagements];
   }
   if (objective === 'engagements') {
-    return [engagements, `➡️ Custo por engajamento: ${formatCurrency(d.costPerEngagement)}`, clicks];
+    return [engagements, `➡️ Custo por engajamento: ${formatCurrency(d.costPerEngagement)}`];
   }
-  return [conversations, `➡️ Custo por conversa: ${formatCurrency(d.costPerConversation)}`, engagements, clicks];
+  return [conversations, `➡️ Custo por conversa: ${formatCurrency(d.costPerConversation)}`, engagements];
 }
 
 // ── Report text template ──
@@ -152,11 +150,8 @@ export function buildReportText(d, options = {}) {
   const readingInput = { platform: 'meta', objective, current: metaReadingInput(d, objective), previous: metaReadingInput(prev, objective) };
 
   return `${header(d, { title: 'Relatório de Desempenho', entityLine: entityLineOf(d, showCampaignName, campaignNames) })}
-💰 Investimento e resultados
 ➡️ Valor Investido: ${formatCurrency(d.spend)}
 ${metaResultLines(d, objective).join('\n')}
-
-👀 Alcance e entrega
 ➡️ Impressões: ${formatNumber(d.impressions)}
 ➡️ Alcance: ${formatNumber(d.reach)}
 ➡️ Frequência: ${formatFrequency(d.frequency)}
