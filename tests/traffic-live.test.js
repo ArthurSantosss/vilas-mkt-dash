@@ -162,3 +162,12 @@ test('URL: desde o início só nas abas da Meta; Google cai na semana seg–dom'
   assert.ok(readRequest({ secao: 'google', periodo: 'inicio' }, today).error);
   assert.deepEqual(readRequest({ secao: 'google', inicio: '2026-12-14', fim: '2026-12-20' }, today).range, { start: '2026-12-14', end: '2026-12-20' });
 });
+
+test('eventos padrão casam pelo nome quando o id do público é outro; Comprador vem primeiro', async () => {
+  const { sortAudiences } = await import('../src/shared/utils/trafficLive.js');
+  const audiences = [{ id: 'novo-funil', label: 'Vendedor' }, { id: 'novo-funil-2', label: 'Comprador' }];
+  const config = normalizeTrafficConfig({ metaAccounts: ['act_1036091609039870'], audiences });
+  assert.equal(config.liveEvents.google['novo-funil'].length, 4);
+  assert.equal(config.liveEvents.meta['novo-funil-2'][0].label, 'Simular compra');
+  assert.deepEqual(sortAudiences(audiences).map(a => a.label), ['Comprador', 'Vendedor']);
+});

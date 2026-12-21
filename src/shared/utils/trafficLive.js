@@ -53,15 +53,38 @@ function cleanEvents(list) {
     .slice(0, MAX_EVENTS);
 }
 
-/** liveEvents salvo → { meta: { [público]: eventos }, google: {...} }. Sem nada salvo, usa o padrão. */
-export function normalizeLiveEvents(raw, audienceIds = ['comprador', 'vendedor']) {
+const slug = (text) => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+/** Chave dos eventos padrão de um público: pelo id ou, se o id for outro, pelo nome ("Comprador"). */
+export function defaultEventsKey(audience) {
+  const id = typeof audience === 'string' ? audience : audience?.id;
+  if (DEFAULT_LIVE_EVENTS.meta[id]) return id;
+  const label = slug(typeof audience === 'string' ? '' : audience?.label);
+  return DEFAULT_LIVE_EVENTS.meta[label] ? label : null;
+}
+
+/** Comprador antes de Vendedor; outros públicos depois, na ordem da configuração. */
+export function sortAudiences(audiences) {
+  const rank = (a) => ({ comprador: 0, vendedor: 1 })[defaultEventsKey(a)] ?? 2;
+  return [...audiences].sort((a, b) => rank(a) - rank(b));
+}
+
+/**
+ * liveEvents salvo → { meta: { [público]: eventos }, google: {...} }. Sem nada salvo, usa o padrão.
+ * audiences: ids ou { id, label }.
+ */
+export function normalizeLiveEvents(raw, audiences = ['comprador', 'vendedor']) {
   const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   const out = {};
   for (const platform of ['meta', 'google']) {
     out[platform] = {};
-    for (const id of audienceIds) {
+    for (const audience of audiences) {
+      const id = typeof audience === 'string' ? audience : audience.id;
       const saved = source?.[platform]?.[id];
-      out[platform][id] = Array.isArray(saved) ? cleanEvents(saved) : cleanEvents(DEFAULT_LIVE_EVENTS[platform][id]);
+      const fallbackKey = defaultEventsKey(audience);
+      out[platform][id] = Array.isArray(saved)
+        ? cleanEvents(saved)
+        : cleanEvents(fallbackKey ? DEFAULT_LIVE_EVENTS[platform][fallbackKey] : []);
     }
   }
   return out;

@@ -37,7 +37,7 @@ function normalizeInitial(initial) {
     googleAccounts: Array.isArray(config.googleAccounts) ? config.googleAccounts : [],
     instagramUserId: config.instagramUserId || '',
     audiences,
-    liveEvents: normalizeLiveEvents(config.liveEvents, audiences.map(a => a.id)),
+    liveEvents: normalizeLiveEvents(config.liveEvents, audiences),
     googleCampaigns: Array.isArray(config.googleCampaigns) ? config.googleCampaigns : [],
     campaignAudience: config.campaignAudience || {},
     boostedOverride: config.boostedOverride || {},

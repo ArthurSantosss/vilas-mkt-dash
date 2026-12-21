@@ -80,7 +80,7 @@ export function normalizeTrafficConfig(raw, fallbackAccountId = null) {
     campaignAudience: sanitizeKeyMap(config.campaignAudience),
     boostedOverride: sanitizeKeyMap(config.boostedOverride),
     // Eventos das abas Google Ads e Meta Ads, por público. Sem nada salvo, vale o padrão.
-    liveEvents: normalizeLiveEvents(config.liveEvents, audiences.length ? audiences.map(a => a.id) : ['geral']),
+    liveEvents: normalizeLiveEvents(config.liveEvents, audiences.length ? audiences : ['geral']),
     // Campanhas da aba Google Ads ("google:ID"). Vazio = todas com veiculação no período.
     googleCampaigns: [...new Set((Array.isArray(config.googleCampaigns) ? config.googleCampaigns : [])
       .map(String).filter(key => /^google:\d{1,30}$/.test(key)))],

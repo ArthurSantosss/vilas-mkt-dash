@@ -24,7 +24,7 @@ import {
   YMD, addDays, daysBetween, todayIn, normalizeTrafficConfig,
   collectMetaLive, collectGoogleLive, collectOptions,
 } from './_traffic-report-data.js';
-import { TAB_IDS, metaCreativeRows, followerColumn, googleEventColumns } from '../src/shared/utils/trafficLive.js';
+import { TAB_IDS, sortAudiences, metaCreativeRows, followerColumn, googleEventColumns } from '../src/shared/utils/trafficLive.js';
 
 export const TRAFFIC_OBJECTIVE = 'trafego_pago';
 const CONFIGS_KEY = 'traffic_report_configs';
@@ -104,7 +104,7 @@ async function collectSection(config, section, { mode, range, today }) {
         campaigns: google.campaigns.map(c => ({ id: c.id, name: c.name, spend: c.spend })),
         spend: google.spend,
         keywordNote: google.keywordNote,
-        audiences: config.audiences.map(audience => ({
+        audiences: sortAudiences(config.audiences).map(audience => ({
           id: audience.id,
           label: audience.label,
           events: googleEventColumns(config.liveEvents.google[audience.id] || [], google.spend, google.totals,
@@ -122,7 +122,7 @@ async function collectSection(config, section, { mode, range, today }) {
   return {
     ...base,
     meta: {
-      audiences: config.audiences.map(audience => ({
+      audiences: sortAudiences(config.audiences).map(audience => ({
         id: audience.id,
         label: audience.label,
         events: config.liveEvents.meta[audience.id] || [],
