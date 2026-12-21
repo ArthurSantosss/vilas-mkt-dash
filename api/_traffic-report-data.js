@@ -222,7 +222,7 @@ export async function collectMetaLive(config, section, { mode, range, today }) {
   await Promise.all(config.metaAccounts.map(async (accountId) => {
     try {
       const { token, accountName } = await resolveWorkingToken(accountId);
-      const [campaignMeta, activeAds] = await Promise.all([fetchMetaCampaignMeta(accountId, token), fetchAds(accountId, token, section !== 'seguidores')]);
+      const [campaignMeta, activeAds] = await Promise.all([fetchMetaCampaignMeta(accountId, token), fetchAds(accountId, token, false)]);
       const campaignById = new Map(campaignMeta.map(c => [String(c.id), c]));
       const goals = new Map();
       for (const ad of activeAds) {
@@ -249,7 +249,7 @@ export async function collectMetaLive(config, section, { mode, range, today }) {
           const audience = config.campaignAudience[`meta:${campaignId}`];
           if (boosted(campaignId) || !audienceIds.has(audience)) continue;
           const name = String(ad.name || `Anúncio ${ad.id}`).trim().replace(/\s+/g, ' ');
-          picked.push({ id: String(ad.id), groupKey: `${audience}|${creativeKey(name)}`, groupName: name, audience, campaignId, active: true });
+          picked.push({ id: String(ad.id), groupKey: `${audience}|${creativeKey(name)}`, groupName: name, audience, campaignId, active: ad.effective_status === 'ACTIVE' });
         }
       }
       const campaigns = [...new Set(picked.map(ad => ad.campaignId))].map(id => campaignById.get(id)).filter(Boolean);

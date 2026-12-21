@@ -18,14 +18,17 @@ function AudienceTable({ audience }) {
           <tbody>
             {audience.rows.map(row => (
               <tr key={row.key}>
-                <th scope="row" className="tr-x-name">{row.name}</th>
+                <th scope="row" className="tr-x-name">
+                  <span>{row.name}</span>
+                  {row.active && <span className="tr-pill good tr-x-badge">Ativo</span>}
+                </th>
                 <td><PeriodCell period={row.period} /></td>
                 <td>{fmtMoney(row.spend)}</td>
                 {row.events.map(event => <td key={event.key}><EventCell count={event.count} cost={event.cost} /></td>)}
               </tr>
             ))}
             {!audience.rows.length && (
-              <tr><td colSpan={3 + audience.events.length} className="tr-empty">Nenhum criativo ativo.</td></tr>
+              <tr><td colSpan={3 + audience.events.length} className="tr-empty">Nenhum criativo com veiculação no período.</td></tr>
             )}
           </tbody>
         </table>
@@ -34,7 +37,7 @@ function AudienceTable({ audience }) {
   );
 }
 
-/** Criativos ativos por público (Comprador / Vendedor), um evento por coluna. */
+/** Criativos com veiculação no período por público (Comprador / Vendedor); os ativos hoje levam o selo "Ativo". */
 export default function MetaTab({ data }) {
   const audiences = data.meta?.audiences || [];
   if (!audiences.length) return <div className="tr-table-box"><p className="tr-empty">Nenhum público configurado.</p></div>;

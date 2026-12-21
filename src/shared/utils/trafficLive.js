@@ -207,6 +207,7 @@ export function metaCreativeRows(groups, events) {
   return groups.map(group => ({
     key: group.key,
     name: group.name,
+    active: Boolean(group.active),
     period: group.period,
     spend: group.spend,
     events: events.map(event => ({ ...event, ...eventCell(group.spend, metaActionCount(group.actions, event.key)) })),

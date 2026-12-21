@@ -128,7 +128,9 @@ async function collectSection(config, section, { mode, range, today }) {
         id: audience.id,
         label: audience.label,
         events: config.liveEvents.meta[audience.id] || [],
-        rows: metaCreativeRows(meta.groups.filter(g => g.audience === audience.id), config.liveEvents.meta[audience.id] || []),
+        // Criativos com veiculação no período ou ativos hoje; ativos primeiro.
+        rows: metaCreativeRows(meta.groups.filter(g => g.audience === audience.id && (g.spend > 0 || g.active)), config.liveEvents.meta[audience.id] || [])
+          .sort((a, b) => Number(b.active) - Number(a.active) || b.spend - a.spend),
       })),
     },
   };
