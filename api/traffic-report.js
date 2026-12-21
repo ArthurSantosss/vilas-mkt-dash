@@ -2,9 +2,10 @@
 
 // Relatório completo (Tráfego Pago).
 // Público (link do cliente, somente leitura):
-//   GET ?shareId=…&inicio=YYYY-MM-DD&fim=YYYY-MM-DD&secao=core|instagram
+//   GET ?shareId=…&secao=seguidores|google|meta&inicio=YYYY-MM-DD&fim=YYYY-MM-DD
+//   GET ?shareId=…&secao=seguidores|meta&periodo=inicio      desde o 1º dia com gasto até ontem
 // Plataforma (exige login):
-//   GET  ?action=report&configId=…&inicio=…&fim=…&secao=…   relatório dentro do painel
+//   GET  ?action=report&configId=…&secao=…&inicio=…&fim=…   relatório dentro do painel
 //   GET  ?action=configs                                     lista as configurações
 //   GET  ?action=options&meta=act_1&google=1234567890        campanhas, eventos e Instagram
 //   POST ?action=save-config   { config }                    cria/atualiza
@@ -20,9 +21,10 @@ import { getConfiguredAuth, isAuthenticatedRequest } from './_auth.js';
 import { createReportStore } from './_automatic-reports.js';
 import { getSupabase } from './_supabase-server.js';
 import {
-  YMD, addDays, daysBetween, previousRange, todayIn, normalizeTrafficConfig,
-  collectMeta, collectGoogle, collectInstagram, collectOptions,
+  YMD, addDays, daysBetween, todayIn, normalizeTrafficConfig,
+  collectMetaLive, collectGoogleLive, collectOptions,
 } from './_traffic-report-data.js';
+import { TAB_IDS, metaCreativeRows, followerColumn, googleEventColumns } from '../src/shared/utils/trafficLive.js';
 
 export const TRAFFIC_OBJECTIVE = 'trafego_pago';
 const CONFIGS_KEY = 'traffic_report_configs';
@@ -89,36 +91,76 @@ export function sanitizeSavedConfig(input, existing = null) {
   };
 }
 
-async function buildReport({ cacheKey, config, section, range, today, clientLabel, agency }) {
-  const cached = readCache(cacheKey);
-  if (cached) return cached;
-  const ranges = { current: range, previous: previousRange(range) };
-  let payload;
-  if (section === 'instagram') {
-    payload = { instagram: await collectInstagram(config, ranges, today) };
-  } else {
-    const [meta, google] = await Promise.all([collectMeta(config, ranges), collectGoogle(config, ranges)]);
-    payload = {
-      clientLabel,
-      agency,
-      audiences: config.audiences,
-      funnels: config.funnels,
-      hasInstagram: Boolean(config.instagramUserId),
-      conversionSource: config.conversionSource,
-      meta,
-      google,
+const failuresOf = (accounts, platform) => accounts.filter(a => !a.ok).map(a => `${platform} ${a.name || a.id}: ${a.error}`);
+
+/** Monta os dados de uma aba. Cada aba consulta só a plataforma que mostra. */
+async function collectSection(config, section, { mode, range, today }) {
+  if (section === 'google') {
+    const google = await collectGoogleLive(config, range);
+    return {
+      window: { ...range, lifetime: false },
+      failures: failuresOf(google.accounts, 'Google Ads'),
+      google: {
+        campaigns: google.campaigns.map(c => ({ id: c.id, name: c.name, spend: c.spend })),
+        spend: google.spend,
+        keywordNote: google.keywordNote,
+        audiences: config.audiences.map(audience => ({
+          id: audience.id,
+          label: audience.label,
+          events: googleEventColumns(config.liveEvents.google[audience.id] || [], google.spend, google.totals,
+            google.keywordRows, google.keywordCosts, google.primaryByName)
+            .map(event => ({ ...event, found: google.primaryByName.has(event.key) })),
+        })),
+      },
     };
   }
-  payload = { ...payload, range: ranges.current, previousRange: ranges.previous, fetchedAt: new Date().toISOString() };
-  // Períodos que tocam ontem/hoje ainda mudam: cache curto. Passado fechado: 1 hora.
-  const recent = range.end >= addDays(today, -1);
+  const meta = await collectMetaLive(config, section, { mode, range, today });
+  const base = { window: meta.window, failures: failuresOf(meta.accounts, 'Meta') };
+  if (section === 'seguidores') {
+    return { ...base, followers: { posts: meta.groups.map(followerColumn), note: meta.followsNote } };
+  }
+  return {
+    ...base,
+    meta: {
+      audiences: config.audiences.map(audience => ({
+        id: audience.id,
+        label: audience.label,
+        events: config.liveEvents.meta[audience.id] || [],
+        rows: metaCreativeRows(meta.groups.filter(g => g.audience === audience.id), config.liveEvents.meta[audience.id] || []),
+      })),
+    },
+  };
+}
+
+async function buildReport({ saved, section, mode, range, today, clientLabel, agency }) {
+  const cacheKey = `${saved.id}|${saved.updatedAt}|${section}|${mode === 'inicio' ? `inicio|${today}` : `${range.start}|${range.end}`}`;
+  const cached = readCache(cacheKey);
+  if (cached) return cached;
+  const config = normalizeTrafficConfig(saved);
+  const data = await collectSection(config, section, { mode, range, today });
+  const payload = {
+    clientLabel,
+    agency,
+    section,
+    mode,
+    platforms: { meta: config.metaAccounts.length > 0, google: config.googleAccounts.length > 0 },
+    ...data,
+    fetchedAt: new Date().toISOString(),
+  };
+  // Períodos que tocam ontem/hoje (inclusive "desde o início até ontem") ainda mudam: cache de 5 min. Passado fechado: 1 hora.
+  const recent = mode === 'inicio' || range.end >= addDays(today, -1);
   writeCache(cacheKey, payload, recent ? 5 * 60_000 : 60 * 60_000);
   return payload;
 }
 
-function readRangeOrError(query, today) {
+/** Aba e período pedidos. "periodo=inicio" só vale para Seguidores e Meta Ads. */
+export function readRequest(query, today) {
+  const section = TAB_IDS.includes(query.secao) ? query.secao : 'seguidores';
+  if (query.periodo === 'inicio' && section !== 'google') {
+    return { section, mode: 'inicio', range: { start: addDays(today, -1), end: addDays(today, -1) } };
+  }
   const error = validateRange(query.inicio, query.fim, today);
-  return error ? { error } : { range: { start: query.inicio, end: query.fim } };
+  return error ? { error } : { section, mode: 'range', range: { start: query.inicio, end: query.fim } };
 }
 
 const slugify = (value) => String(value || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -172,16 +214,10 @@ async function handlePlatform(req, res, action) {
     const saved = configs[String(req.query.configId || '')];
     if (!saved) return res.status(404).json({ error: 'Configuração não encontrada.' });
     const today = todayIn();
-    const { range, error } = readRangeOrError(req.query, today);
+    const { section, mode, range, error } = readRequest(req.query, today);
     if (error) return res.status(400).json({ error });
-    const section = req.query.secao === 'instagram' ? 'instagram' : 'core';
-    const payload = await buildReport({
-      cacheKey: `${saved.id}|${saved.updatedAt}|${section}|${range.start}|${range.end}`,
-      config: normalizeTrafficConfig(saved), section, range, today,
-      clientLabel: saved.name, agency: saved.agency,
-    });
-    // O painel consulta o PostHog pelo link do cliente (mesma validação do link público).
-    return res.status(200).json({ ...payload, shareId: saved.shareId || null });
+    const payload = await buildReport({ saved, section, mode, range, today, clientLabel: saved.name, agency: saved.agency });
+    return res.status(200).json(payload);
   }
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido' });
@@ -232,7 +268,7 @@ async function handlePublic(req, res) {
   const shareId = String(req.query.shareId || '');
   if (!shareId) return res.status(400).json({ error: 'shareId obrigatório' });
   const today = todayIn();
-  const { range, error } = readRangeOrError(req.query, today);
+  const { section, mode, range, error } = readRequest(req.query, today);
   if (error) return res.status(400).json({ error });
 
   const share = await fetchShare(shareId);
@@ -240,10 +276,8 @@ async function handlePublic(req, res) {
   const saved = Object.values(await readConfigs(createReportStore())).find(c => c.shareId === share.id);
   if (!saved) return res.status(404).json({ error: 'A configuração deste relatório foi removida.' });
 
-  const section = req.query.secao === 'instagram' ? 'instagram' : 'core';
   const payload = await buildReport({
-    cacheKey: `${saved.id}|${saved.updatedAt}|${section}|${range.start}|${range.end}`,
-    config: normalizeTrafficConfig(saved), section, range, today,
+    saved, section, mode, range, today,
     clientLabel: saved.name || share.client_label, agency: saved.agency || share.agency,
   });
   return res.status(200).json(payload);

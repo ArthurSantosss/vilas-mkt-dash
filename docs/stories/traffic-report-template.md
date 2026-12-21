@@ -28,6 +28,22 @@ Novo modelo para o mesmo mecanismo de link personalizado (`shared_reports`, `/r/
 - **Campanhas — seletor de plataforma:** Ambas / Meta / Google na própria aba, ligado ao mesmo filtro `?plataforma=`; plataforma sem conta no relatório fica desabilitada.
 - **Funis:** desenhados como funil (etapas em trapézio, cada uma 20% mais estreita), com taxa de passagem entre etapas e taxa da 1ª à última.
 
+## Refatoração em 3 abas (21/12/2026)
+
+Painel simples para reunião ao vivo com a cliente. As abas Visão geral, Campanhas, Leilão Google, Seguidores (antiga) e Posts saíram; ficaram **Seguidores**, **Google Ads** e **Meta Ads**. O link (`/consorcio-market`, `shared_reports` id `5xnzki9amqmu`) e o cache (5 min recente / 1 h fechado) continuam iguais. Só APIs da Meta e do Google Ads (o PostHog não é consultado por este modelo).
+
+- **API:** `GET /api/traffic-report?shareId=…&secao=seguidores|google|meta` com `inicio=&fim=` ou `periodo=inicio` ("desde o início até ontem", só Seguidores e Meta). Cada aba consulta só a própria plataforma.
+- **Período:** atalhos "Desde o início até ontem" (padrão em Seguidores e Meta), "Última semana (seg–dom)" (padrão no Google), "Últimos 7 dias" e calendário. Na URL: `?aba=&periodo=inicio` ou `?aba=&inicio=&fim=`.
+- **Seguidores:** campanhas ativas de post turbinado ("Post do Instagram: …", ou `LINK_CLICKS`/`OUTCOME_TRAFFIC` otimizada para `VISIT_INSTAGRAM_PROFILE`, ou marcada na config). Tabela transposta, uma coluna por post. Seguidores = `instagram_profile_follow` dos insights por anúncio (se a API recusar o campo, aparece "—" com o motivo).
+- **Google Ads:** campanhas marcadas na config ("Aba Google Ads"); sem nenhuma marcada, soma todas com veiculação. Quantidade arredondada; custo = investimento ÷ quantidade arredondada; ação primária usa `conversions`, secundária `all_conversions`, ação fora da lista de `conversion_action` usa `conversions` e, se zerada, `all_conversions`. Até 5 palavras-chave ativas (`keyword_view`) com menor custo por conversão (custo da palavra ÷ quantidade dela, mínimo 1 conversão arredondada).
+- **Meta Ads:** só anúncios ativos, fora dos posts turbinados, de campanhas ligadas a Comprador/Vendedor. Anúncios com o mesmo nome em conjuntos diferentes viram uma linha (criativo).
+- **Cores dos cabeçalhos:** topo `#245b8a`, meio `#3d6f4a`, fundo `#8a4b1f`, demais `#1a3a5c`. Os nomes das etapas não aparecem.
+- **Config:** `liveEvents` (`{ meta|google: { [público]: [{ label, key, stage }] } }`) e `googleCampaigns` (`["google:ID"]`) em `traffic_report_configs`. Sem `liveEvents` salvo, valem os eventos padrão da Consórcio Market (`src/shared/utils/trafficLive.js`). Funis e PostHog antigos ficam gravados, sem uso neste modelo.
+- **Removido:** exportar PDF, filtro de plataforma, comparação com o período anterior, aviso de "Hoje".
+- **Falta conferir ao vivo:** o token Meta local está inválido e as credenciais do Google ficam no servidor; conferir `instagram_profile_follow` e as ações `PH -` no primeiro acesso.
+
+Arquivos: `api/traffic-report.js`, `api/_traffic-report-data.js`, `src/shared/utils/trafficLive.js` (novo), `src/modules/public-report/traffic/` (`TrafficReport.jsx`, `period.js`, `FollowersTab.jsx`, `GoogleTab.jsx`, `MetaTab.jsx`, `ui.jsx`, `traffic-report.css`), `src/modules/report-full/TrafficReportConfig.jsx`, `tests/traffic-live.test.js` (novo).
+
 ## Acceptance Criteria
 
 - [x] Formato "Relatório completo" no seletor de Relatórios, com visualização no painel e botão "Copiar link do relatório"

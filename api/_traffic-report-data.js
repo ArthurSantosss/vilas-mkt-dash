@@ -1,12 +1,16 @@
-// Coleta do Relatório de Tráfego Pago. Tudo é lido ao vivo das APIs para o
-// intervalo pedido: somas por dia nunca são usadas para métricas que não se somam
-// (alcance, parcela de impressões), porque a própria API já devolve o valor do
-// intervalo inteiro.
+// Coleta do Relatório completo (3 abas: Seguidores, Google Ads, Meta Ads). Tudo é lido
+// ao vivo das APIs da Meta e do Google Ads para o intervalo pedido (ou "desde o início").
+// Os cálculos puros ficam em src/shared/utils/trafficLive.js. As funções do Instagram no fim do
+// arquivo são usadas pelo relatório do Instagram (_instagram-data.js).
 
 import { normalizeAdAccountId } from './_meta-tokens.js';
 import { metaGet, metaGetAll, resolveWorkingToken, listTokenCandidates, isRetryableTokenError } from './_meta-graph.js';
 import { googleAdsSearch, readWithAuthorizedRoutes } from './google-ads-proxy.js';
 import { describeGoogleAdsError } from './_google-ads-errors.js';
+import {
+  normalizeLiveEvents, actionsToMap, profileFollowsFromRow, isBoostedPostCampaign,
+  aggregateGroups, creativeKey, sumGoogleConversions,
+} from '../src/shared/utils/trafficLive.js';
 
 const num = (value) => {
   const parsed = Number(value);
@@ -75,6 +79,11 @@ export function normalizeTrafficConfig(raw, fallbackAccountId = null) {
     funnels,
     campaignAudience: sanitizeKeyMap(config.campaignAudience),
     boostedOverride: sanitizeKeyMap(config.boostedOverride),
+    // Eventos das abas Google Ads e Meta Ads, por público. Sem nada salvo, vale o padrão.
+    liveEvents: normalizeLiveEvents(config.liveEvents, audiences.length ? audiences.map(a => a.id) : ['geral']),
+    // Campanhas da aba Google Ads ("google:ID"). Vazio = todas com veiculação no período.
+    googleCampaigns: [...new Set((Array.isArray(config.googleCampaigns) ? config.googleCampaigns : [])
+      .map(String).filter(key => /^google:\d{1,30}$/.test(key)))],
     ...normalizeConversionSource(config),
   };
 }
@@ -112,19 +121,9 @@ function metaTimeRange({ start, end }) {
   return JSON.stringify({ since: start, until: end });
 }
 
-function actionsToMap(actions) {
-  const map = {};
-  for (const action of actions || []) {
-    if (!action?.action_type) continue;
-    map[action.action_type] = (map[action.action_type] || 0) + num(action.value);
-  }
-  return map;
-}
-
 /**
- * Post turbinado = campanha criada a partir de um post (boosted_object_id) e que
- * não é cópia de outra campanha: duplicatas herdam o boosted_object_id mesmo
- * sendo campanhas comuns. A config do link pode corrigir caso a caso.
+ * Detecção antiga (usada só nas opções da configuração): campanha criada a partir de um
+ * post (boosted_object_id) e que não é cópia de outra campanha.
  */
 export function isBoostedCampaign(meta) {
   if (!meta?.boosted_object_id) return false;
@@ -144,216 +143,128 @@ async function fetchMetaCampaignMeta(accountId, token) {
   }
 }
 
-async function fetchMetaAdInsights(accountId, range, token) {
-  return metaGetAll(`/${accountId}/insights`, {
-    level: 'ad',
-    time_range: metaTimeRange(range),
-    fields: 'campaign_id,campaign_name,ad_id,ad_name,spend,impressions,inline_link_clicks,reach,instagram_profile_visits,actions',
-    limit: 500,
-  }, token);
+/** Só anúncios ativos (anúncio, conjunto e campanha veiculando). */
+async function fetchActiveAds(accountId, token) {
+  return metaGetAll(`/${accountId}/ads`, {
+    fields: 'id,name,campaign_id,adset{optimization_goal}',
+    effective_status: JSON.stringify(['ACTIVE']),
+    limit: 200,
+  }, token, 20);
 }
 
-/** Alcance é de pessoas únicas: só vale lido da API para o conjunto exato, nunca somado. */
-async function fetchMetaCampaignReach(accountId, range, token) {
-  const rows = await metaGetAll(`/${accountId}/insights`, {
-    level: 'campaign',
-    time_range: metaTimeRange(range),
-    fields: 'campaign_id,reach',
-    limit: 500,
-  }, token);
-  return new Map(rows.map(row => [String(row.campaign_id), optionalNum(row.reach)]));
-}
-
-/** Alcance sem duplicar pessoas de um grupo de campanhas da mesma conta. */
-async function fetchMetaGroupReach(accountId, campaignIds, range, token) {
-  if (!campaignIds.length) return 0;
-  const data = await metaGet(`/${accountId}/insights`, {
-    level: 'account',
-    time_range: metaTimeRange(range),
-    fields: 'reach',
-    filtering: JSON.stringify([{ field: 'campaign.id', operator: 'IN', value: campaignIds }]),
-  }, token);
-  return optionalNum(data.data?.[0]?.reach) ?? 0;
-}
+const META_AD_CHUNK = 50;
 
 /**
- * Grupos da aba Campanhas: "ads" (todas as campanhas que não são post turbinado),
- * "aud:<id>" (as campanhas de cada funil) e "aud:__todas" (todos os funis juntos). Com mais de uma conta Meta, as mesmas pessoas
- * podem estar nas duas e não há como deduplicar: o alcance do grupo fica "—".
+ * Linhas diárias por anúncio na janela. Por dia porque a visão "desde o início" precisa do
+ * primeiro dia com gasto de cada post/criativo; as contagens se somam sem distorção.
+ * withFollows: pede instagram_profile_follow. Se a API recusar o campo, segue sem ele e avisa.
  */
-async function collectMetaGroupReach(config, campaigns, range, tokens) {
-  const groups = { ads: campaigns.filter(c => !c.boosted) };
-  for (const audience of config.audiences) groups[`aud:${audience.id}`] = groups.ads.filter(c => c.audience === audience.id);
-  // "aud:__todas": campanhas de qualquer funil (opção "Ambas"); mesmo id de ALL_AUDIENCES no front.
-  if (config.audiences.length > 1) {
-    const ids = new Set(config.audiences.map(a => a.id));
-    groups['aud:__todas'] = groups.ads.filter(c => ids.has(c.audience));
-  }
-  const out = {};
-  await Promise.all(Object.entries(groups).map(async ([key, list]) => {
-    const accounts = [...new Set(list.map(c => c.accountId))];
-    if (accounts.length > 1) { out[key] = null; return; }
-    if (!accounts.length) { out[key] = 0; return; }
-    try {
-      out[key] = await fetchMetaGroupReach(accounts[0], list.map(c => c.id), range, tokens.get(accounts[0]));
-    } catch (error) {
-      console.warn('[traffic-report] Alcance do grupo indisponível:', error.message);
-      out[key] = null;
-    }
-  }));
-  return out;
-}
-
-function shapeMetaCampaigns(accountId, rows, campaignMeta, config, reachById = new Map()) {
-  const metaById = new Map(campaignMeta.map(c => [String(c.id), c]));
-  const campaigns = new Map();
-  for (const row of rows) {
-    const id = String(row.campaign_id);
-    const key = `meta:${id}`;
-    if (!campaigns.has(id)) {
-      const meta = metaById.get(id) || {};
-      const override = config.boostedOverride[key];
-      campaigns.set(id, {
-        key,
-        id,
-        accountId,
-        name: row.campaign_name || meta.name || `Campanha ${id}`,
-        objective: meta.objective || null,
-        startTime: meta.start_time || null,
-        boosted: typeof override === 'boolean' ? override : isBoostedCampaign(meta),
-        audience: config.campaignAudience[key] || null,
-        reach: reachById.get(id) ?? null,
-        ads: [],
-      });
-    }
-    campaigns.get(id).ads.push({
-      id: String(row.ad_id),
-      name: row.ad_name || `Anúncio ${row.ad_id}`,
-      spend: num(row.spend),
-      impressions: num(row.impressions),
-      clicks: num(row.inline_link_clicks),
-      reach: optionalNum(row.reach),
-      profileVisits: optionalNum(row.instagram_profile_visits),
-      conversions: actionsToMap(row.actions),
-    });
-  }
-  return [...campaigns.values()];
-}
-
-async function enrichBoostedAds(campaigns, token) {
-  const ads = campaigns.filter(c => c.boosted).flatMap(c => c.ads);
-  for (let i = 0; i < ads.length; i += 50) {
-    const chunk = ads.slice(i, i + 50);
-    try {
-      const data = await metaGet('/', {
-        ids: chunk.map(ad => ad.id).join(','),
-        fields: 'created_time,effective_status,campaign{stop_time},creative{body,title,source_instagram_media_id,effective_instagram_media_id,instagram_permalink_url,thumbnail_url}',
-      }, token);
-      for (const ad of chunk) {
-        const info = data[ad.id];
-        if (!info) continue;
-        ad.createdTime = info.created_time || null;
-        ad.status = info.effective_status || null;
-        ad.stopTime = info.campaign?.stop_time || null;
-        ad.post = {
-          caption: info.creative?.body || info.creative?.title || null,
-          permalink: info.creative?.instagram_permalink_url || null,
-          // effective_* é a cópia do anúncio (media_product_type AD), sem insights orgânicos;
-          // source_* é o post original do perfil, onde ficam os seguidores.
-          mediaId: info.creative?.source_instagram_media_id || info.creative?.effective_instagram_media_id || null,
-          thumbnail: info.creative?.thumbnail_url || null,
-        };
-      }
-    } catch (error) {
-      console.warn('[traffic-report] Não foi possível ler os criativos turbinados:', error.message);
-    }
-  }
-  await Promise.all([enrichBoostedFollows(ads, token), enrichLastDelivery(campaigns, ads, token)]);
-}
-
-/**
- * Último dia com gasto de cada anúncio turbinado. A API não guarda quando um anúncio foi
- * pausado (updated_time muda a cada edição), então "ativo até" é o último dia de veiculação.
- */
-async function enrichLastDelivery(campaigns, ads, token) {
-  const accountId = campaigns[0]?.accountId;
-  const starts = campaigns.filter(c => c.boosted).map(c => c.startTime).filter(Boolean).map(t => todayIn(undefined, new Date(t))).sort();
-  if (!accountId || !ads.length) return;
-  const today = todayIn();
-  // A API de insights só volta 37 meses.
-  const oldest = addDays(today, -1095);
-  const since = starts[0] && starts[0] > oldest ? starts[0] : oldest;
-  try {
-    const rows = await metaGetAll(`/${accountId}/insights`, {
+async function fetchDailyAdRows(accountId, adIds, window, token, withFollows) {
+  const rows = [];
+  let followsError = null;
+  for (let i = 0; i < adIds.length; i += META_AD_CHUNK) {
+    const base = {
       level: 'ad',
       time_increment: 1,
-      time_range: metaTimeRange({ start: since, end: today }),
-      fields: 'ad_id,spend',
-      filtering: JSON.stringify([{ field: 'ad.id', operator: 'IN', value: ads.map(ad => ad.id) }]),
+      time_range: metaTimeRange(window),
+      filtering: JSON.stringify([{ field: 'ad.id', operator: 'IN', value: adIds.slice(i, i + META_AD_CHUNK) }]),
       limit: 500,
-    }, token);
-    const last = new Map();
-    for (const row of rows) {
-      if (num(row.spend) <= 0) continue;
-      const id = String(row.ad_id);
-      if (!last.has(id) || row.date_start > last.get(id)) last.set(id, row.date_start);
-    }
-    for (const ad of ads) ad.lastDelivery = last.get(ad.id) || null;
-  } catch (error) {
-    console.warn('[traffic-report] Último dia de veiculação dos turbinados indisponível:', error.message);
-  }
-}
-
-/** Seguidores que cada post turbinado trouxe (métrica "follows" do post, vida inteira; orgânico + pago). A API não libera para Reels. */
-async function enrichBoostedFollows(ads, token) {
-  const mediaIds = [...new Set(ads.map(ad => ad.post?.mediaId).filter(Boolean))];
-  const follows = new Map();
-  for (let i = 0; i < mediaIds.length; i += 5) {
-    const chunk = mediaIds.slice(i, i + 5);
-    await Promise.all(chunk.map(async (mediaId) => {
+    };
+    let data = null;
+    if (withFollows && !followsError) {
       try {
-        const data = await metaGet(`/${mediaId}/insights`, { metric: 'follows' }, token);
-        const item = (data.data || []).find(entry => entry.name === 'follows');
-        follows.set(mediaId, optionalNum(item?.values?.[0]?.value ?? item?.total_value?.value));
+        data = await metaGetAll(`/${accountId}/insights`, { ...base, fields: 'ad_id,spend,actions,instagram_profile_follow' }, token);
       } catch (error) {
-        console.warn(`[traffic-report] Seguidores do post ${mediaId} indisponíveis:`, error.message);
+        if (isRetryableTokenError(error)) throw error;
+        followsError = error.message;
       }
-    }));
+    }
+    const followsOk = Boolean(data);
+    if (!data) data = await metaGetAll(`/${accountId}/insights`, { ...base, fields: 'ad_id,spend,actions' }, token);
+    for (const row of data) {
+      rows.push({
+        ad_id: String(row.ad_id),
+        date_start: row.date_start,
+        spend: row.spend,
+        actions: actionsToMap(row.actions),
+        // A Meta omite métricas zeradas: com o campo aceito, ausência vale 0.
+        follows: followsOk ? (profileFollowsFromRow(row) ?? 0) : null,
+      });
+    }
   }
-  for (const ad of ads) {
-    if (ad.post?.mediaId && follows.has(ad.post.mediaId)) ad.post.follows = follows.get(ad.post.mediaId);
-  }
+  return { rows, followsError };
 }
 
-export async function collectMeta(config, ranges) {
-  const result = { accounts: [], current: [], previous: [], reach: { current: {}, previous: {} } };
-  const tokens = new Map();
+const ymdOf = (iso) => (iso ? todayIn(undefined, new Date(iso)) : null);
+
+/** Janela da consulta: o intervalo escolhido, ou do início da campanha mais antiga até ontem. */
+function windowFor(mode, range, campaigns, today) {
+  if (mode !== 'inicio') return { start: range.start, end: range.end, lifetime: false };
+  const end = addDays(today, -1);
+  const oldest = addDays(today, -1095); // a API de insights só volta 37 meses
+  const starts = campaigns.map(c => ymdOf(c.start_time)).filter(Boolean).sort();
+  const start = starts[0] && starts[0] > oldest ? starts[0] : oldest;
+  return { start, end, lifetime: true };
+}
+
+/**
+ * Coleta da Meta para as abas Seguidores (posts turbinados) e Meta Ads (por criativo).
+ * Devolve os grupos já somados; a forma final de cada aba sai de src/shared/utils/trafficLive.js.
+ */
+export async function collectMetaLive(config, section, { mode, range, today }) {
+  const result = { accounts: [], groups: [], followsNote: null, window: null };
+  const ads = [];
+  const daily = [];
+  const audienceIds = new Set(config.audiences.map(a => a.id));
   await Promise.all(config.metaAccounts.map(async (accountId) => {
     try {
       const { token, accountName } = await resolveWorkingToken(accountId);
-      tokens.set(accountId, token);
-      const [campaignMeta, currentRows, previousRows, currentReach, previousReach] = await Promise.all([
-        fetchMetaCampaignMeta(accountId, token),
-        fetchMetaAdInsights(accountId, ranges.current, token),
-        fetchMetaAdInsights(accountId, ranges.previous, token),
-        fetchMetaCampaignReach(accountId, ranges.current, token).catch(() => new Map()),
-        fetchMetaCampaignReach(accountId, ranges.previous, token).catch(() => new Map()),
-      ]);
-      const current = shapeMetaCampaigns(accountId, currentRows, campaignMeta, config, currentReach);
-      await enrichBoostedAds(current, token);
-      result.current.push(...current);
-      result.previous.push(...shapeMetaCampaigns(accountId, previousRows, campaignMeta, config, previousReach));
+      const [campaignMeta, activeAds] = await Promise.all([fetchMetaCampaignMeta(accountId, token), fetchActiveAds(accountId, token)]);
+      const campaignById = new Map(campaignMeta.map(c => [String(c.id), c]));
+      const goals = new Map();
+      for (const ad of activeAds) {
+        const id = String(ad.campaign_id);
+        if (!goals.has(id)) goals.set(id, new Set());
+        if (ad.adset?.optimization_goal) goals.get(id).add(ad.adset.optimization_goal);
+      }
+      const boosted = (id) => {
+        const campaign = campaignById.get(id) || {};
+        return isBoostedPostCampaign({
+          name: campaign.name, objective: campaign.objective,
+          optimizationGoals: [...(goals.get(id) || [])], override: config.boostedOverride[`meta:${id}`],
+        });
+      };
+      const picked = [];
+      for (const ad of activeAds) {
+        const campaignId = String(ad.campaign_id);
+        const campaign = campaignById.get(campaignId) || {};
+        if (section === 'seguidores') {
+          if (!boosted(campaignId)) continue;
+          picked.push({ id: String(ad.id), groupKey: `meta:${campaignId}`, groupName: campaign.name || `Campanha ${campaignId}`, campaignId });
+        } else {
+          const audience = config.campaignAudience[`meta:${campaignId}`];
+          if (boosted(campaignId) || !audienceIds.has(audience)) continue;
+          const name = String(ad.name || `Anúncio ${ad.id}`).trim().replace(/\s+/g, ' ');
+          picked.push({ id: String(ad.id), groupKey: `${audience}|${creativeKey(name)}`, groupName: name, audience, campaignId });
+        }
+      }
+      const campaigns = [...new Set(picked.map(ad => ad.campaignId))].map(id => campaignById.get(id)).filter(Boolean);
+      const window = windowFor(mode, range, campaigns, today);
+      result.window = result.window && result.window.start < window.start ? result.window : window;
+      ads.push(...picked);
+      if (picked.length && window.start <= window.end) {
+        const { rows, followsError } = await fetchDailyAdRows(accountId, picked.map(ad => ad.id), window, token, section === 'seguidores');
+        daily.push(...rows);
+        if (followsError) result.followsNote = `A Meta não liberou instagram_profile_follow: ${followsError}`;
+      }
       result.accounts.push({ id: accountId, name: accountName, ok: true });
     } catch (error) {
       result.accounts.push({ id: accountId, name: null, ok: false, error: error.message });
     }
   }));
-  if (result.accounts.every(a => a.ok)) {
-    [result.reach.current, result.reach.previous] = await Promise.all([
-      collectMetaGroupReach(config, result.current, ranges.current, tokens),
-      collectMetaGroupReach(config, result.previous, ranges.previous, tokens),
-    ]);
-  }
+  const window = result.window || windowFor(mode, range, [], today);
+  result.window = window;
+  result.groups = aggregateGroups(ads, daily, window);
   return result;
 }
 
@@ -361,108 +272,8 @@ export async function collectMeta(config, ranges) {
 
 const micros = (value) => num(value) / 1_000_000;
 const gaqlRange = ({ start, end }) => `segments.date BETWEEN '${start}' AND '${end}'`;
-// Relatório faz ~11 consultas em paralelo por conta; contas grandes passam dos 20s padrão.
+// Contas grandes passam dos 20s padrão.
 const REPORT_SEARCH = { timeoutMs: 45_000, timeoutRetries: 1 };
-
-function pickConversionValue(row, primaryByName) {
-  const name = row.segments?.conversionActionName;
-  const isPrimary = primaryByName.get(name);
-  // Ação primária: coluna "Conversões". Secundária: só aparece em "Todas as conv.".
-  return isPrimary === false ? num(row.metrics?.allConversions) : num(row.metrics?.conversions);
-}
-
-async function fetchGoogleRange(customerId, range, token, loginCustomerId, primaryByName) {
-  const where = gaqlRange(range);
-  const [campaigns, campaignConversions, ads, adConversions, auction] = await Promise.all([
-    googleAdsSearch(customerId, `
-      SELECT campaign.id, campaign.name, campaign.advertising_channel_type,
-        metrics.cost_micros, metrics.impressions, metrics.clicks
-      FROM campaign WHERE ${where} AND metrics.impressions > 0`, token, loginCustomerId, REPORT_SEARCH),
-    googleAdsSearch(customerId, `
-      SELECT campaign.id, segments.conversion_action_name, metrics.conversions, metrics.all_conversions
-      FROM campaign WHERE ${where} AND metrics.all_conversions > 0`, token, loginCustomerId, REPORT_SEARCH),
-    googleAdsSearch(customerId, `
-      SELECT campaign.id, ad_group_ad.ad.id, ad_group_ad.ad.name, ad_group_ad.ad.type,
-        ad_group_ad.ad.responsive_search_ad.headlines,
-        metrics.cost_micros, metrics.impressions, metrics.clicks
-      FROM ad_group_ad WHERE ${where} AND metrics.impressions > 0`, token, loginCustomerId, REPORT_SEARCH),
-    googleAdsSearch(customerId, `
-      SELECT campaign.id, ad_group_ad.ad.id, segments.conversion_action_name, metrics.conversions, metrics.all_conversions
-      FROM ad_group_ad WHERE ${where} AND metrics.all_conversions > 0`, token, loginCustomerId, REPORT_SEARCH),
-    googleAdsSearch(customerId, `
-      SELECT campaign.id, campaign.name,
-        metrics.search_impression_share, metrics.search_budget_lost_impression_share,
-        metrics.search_rank_lost_impression_share, metrics.top_impression_percentage,
-        metrics.absolute_top_impression_percentage,
-        metrics.cost_micros, metrics.impressions, metrics.clicks
-      FROM campaign
-      WHERE ${where} AND campaign.advertising_channel_type = 'SEARCH' AND metrics.impressions > 0`, token, loginCustomerId, REPORT_SEARCH),
-  ]);
-
-  const byCampaign = new Map();
-  for (const row of campaigns.results || []) {
-    const id = String(row.campaign?.id);
-    byCampaign.set(id, {
-      key: `google:${id}`,
-      id,
-      accountId: customerId,
-      name: row.campaign?.name || `Campanha ${id}`,
-      channelType: row.campaign?.advertisingChannelType || null,
-      spend: micros(row.metrics?.costMicros),
-      impressions: num(row.metrics?.impressions),
-      clicks: num(row.metrics?.clicks),
-      conversions: {},
-      ads: [],
-    });
-  }
-  for (const row of campaignConversions.results || []) {
-    const campaign = byCampaign.get(String(row.campaign?.id));
-    const name = row.segments?.conversionActionName;
-    if (!campaign || !name) continue;
-    campaign.conversions[name] = (campaign.conversions[name] || 0) + pickConversionValue(row, primaryByName);
-  }
-
-  const adIndex = new Map();
-  for (const row of ads.results || []) {
-    const campaign = byCampaign.get(String(row.campaign?.id));
-    if (!campaign) continue;
-    const ad = row.adGroupAd?.ad || {};
-    const headline = ad.responsiveSearchAd?.headlines?.[0]?.text;
-    const entry = {
-      id: String(ad.id),
-      name: ad.name || headline || `Anúncio ${ad.id}`,
-      spend: micros(row.metrics?.costMicros),
-      impressions: num(row.metrics?.impressions),
-      clicks: num(row.metrics?.clicks),
-      conversions: {},
-    };
-    campaign.ads.push(entry);
-    adIndex.set(entry.id, entry);
-  }
-  for (const row of adConversions.results || []) {
-    const ad = adIndex.get(String(row.adGroupAd?.ad?.id));
-    const name = row.segments?.conversionActionName;
-    if (!ad || !name) continue;
-    ad.conversions[name] = (ad.conversions[name] || 0) + pickConversionValue(row, primaryByName);
-  }
-
-  const auctionRows = (auction.results || []).map(row => ({
-    key: `google:${row.campaign?.id}`,
-    id: String(row.campaign?.id),
-    accountId: customerId,
-    name: row.campaign?.name,
-    impressionShare: optionalNum(row.metrics?.searchImpressionShare),
-    budgetLost: optionalNum(row.metrics?.searchBudgetLostImpressionShare),
-    rankLost: optionalNum(row.metrics?.searchRankLostImpressionShare),
-    topRate: optionalNum(row.metrics?.topImpressionPercentage),
-    absTopRate: optionalNum(row.metrics?.absoluteTopImpressionPercentage),
-    spend: micros(row.metrics?.costMicros),
-    impressions: num(row.metrics?.impressions),
-    clicks: num(row.metrics?.clicks),
-  }));
-
-  return { campaigns: [...byCampaign.values()], auction: auctionRows };
-}
 
 async function fetchConversionActions(customerId, token, loginCustomerId) {
   const payload = await googleAdsSearch(customerId, `
@@ -474,31 +285,82 @@ async function fetchConversionActions(customerId, token, loginCustomerId) {
   })).filter(item => item.name);
 }
 
-export async function collectGoogle(config, ranges) {
-  const result = { accounts: [], current: { campaigns: [], auction: [] }, previous: { campaigns: [], auction: [] } };
+const campaignIdsOf = (keys) => keys.map(key => String(key).replace(/^google:/, '')).filter(id => /^\d+$/.test(id));
+
+async function fetchGoogleLiveAccount(customerId, config, range, token, loginCustomerId) {
+  const where = gaqlRange(range);
+  const actions = await fetchConversionActions(customerId, token, loginCustomerId);
+  const primaryByName = new Map(actions.map(a => [a.name, a.primary]));
+  const configured = campaignIdsOf(config.googleCampaigns);
+  const onlyConfigured = configured.length ? ` AND campaign.id IN (${configured.join(',')})` : '';
+  const [spendRows, nameRows] = await Promise.all([
+    googleAdsSearch(customerId, `
+      SELECT campaign.id, campaign.name, metrics.cost_micros
+      FROM campaign WHERE ${where}${onlyConfigured} AND metrics.impressions > 0`, token, loginCustomerId, REPORT_SEARCH),
+    configured.length
+      ? googleAdsSearch(customerId, `SELECT campaign.id, campaign.name FROM campaign WHERE campaign.id IN (${configured.join(',')})`, token, loginCustomerId, REPORT_SEARCH)
+      : Promise.resolve({ results: [] }),
+  ]);
+  const campaigns = new Map();
+  for (const row of nameRows.results || []) campaigns.set(String(row.campaign?.id), { id: String(row.campaign?.id), name: row.campaign?.name, spend: 0 });
+  for (const row of spendRows.results || []) {
+    const id = String(row.campaign?.id);
+    const entry = campaigns.get(id) || { id, name: row.campaign?.name, spend: 0 };
+    entry.spend += micros(row.metrics?.costMicros);
+    campaigns.set(id, entry);
+  }
+  const ids = [...campaigns.keys()];
+  if (!ids.length) return { campaigns: [], conversions: [], keywordRows: [], keywordCosts: [], primaryByName, keywordError: null };
+  const inIds = `campaign.id IN (${ids.join(',')})`;
+  const [conversions, keywordConversions, keywordCosts] = await Promise.all([
+    googleAdsSearch(customerId, `
+      SELECT campaign.id, segments.conversion_action_name, metrics.conversions, metrics.all_conversions
+      FROM campaign WHERE ${where} AND ${inIds} AND metrics.all_conversions > 0`, token, loginCustomerId, REPORT_SEARCH),
+    settle(googleAdsSearch(customerId, `
+      SELECT ad_group.id, ad_group_criterion.criterion_id, ad_group_criterion.keyword.text,
+        ad_group_criterion.keyword.match_type, ad_group_criterion.status,
+        segments.conversion_action_name, metrics.conversions, metrics.all_conversions
+      FROM keyword_view
+      WHERE ${where} AND ${inIds} AND ad_group_criterion.status = 'ENABLED' AND ad_group.status = 'ENABLED'
+        AND metrics.all_conversions > 0`, token, loginCustomerId, REPORT_SEARCH)),
+    settle(googleAdsSearch(customerId, `
+      SELECT ad_group.id, ad_group_criterion.criterion_id, metrics.cost_micros
+      FROM keyword_view
+      WHERE ${where} AND ${inIds} AND ad_group_criterion.status = 'ENABLED' AND metrics.cost_micros > 0`, token, loginCustomerId, REPORT_SEARCH)),
+  ]);
+  return {
+    campaigns: [...campaigns.values()],
+    conversions: conversions.results || [],
+    keywordRows: keywordConversions.value?.results || [],
+    keywordCosts: (keywordCosts.value?.results || []).map(row => [`${row.adGroup?.id}~${row.adGroupCriterion?.criterionId}`, micros(row.metrics?.costMicros)]),
+    primaryByName,
+    keywordError: keywordConversions.error || keywordCosts.error || null,
+  };
+}
+
+/** Aba Google Ads: campanha(s) da configuração (ou todas com veiculação), por evento e público. */
+export async function collectGoogleLive(config, range) {
+  const result = { accounts: [], campaigns: [], spend: 0, totals: {}, keywordRows: [], keywordCosts: new Map(), primaryByName: new Map(), keywordNote: null };
   await Promise.all(config.googleAccounts.map(async (customerId) => {
     try {
-      const data = await readWithAuthorizedRoutes({ customerId }, async (token, account) => {
-        const actions = await fetchConversionActions(customerId, token, account.loginCustomerId);
-        const primaryByName = new Map(actions.map(a => [a.name, a.primary]));
-        const [current, previous] = await Promise.all([
-          fetchGoogleRange(customerId, ranges.current, token, account.loginCustomerId, primaryByName),
-          fetchGoogleRange(customerId, ranges.previous, token, account.loginCustomerId, primaryByName),
-        ]);
-        return { current, previous, name: account.name || null };
-      });
-      for (const campaign of [...data.current.campaigns, ...data.previous.campaigns]) {
-        campaign.audience = config.campaignAudience[campaign.key] || null;
+      const data = await readWithAuthorizedRoutes({ customerId }, async (token, account) => ({
+        ...(await fetchGoogleLiveAccount(customerId, config, range, token, account.loginCustomerId)),
+        name: account.name || null,
+      }));
+      result.campaigns.push(...data.campaigns);
+      result.keywordRows.push(...data.keywordRows);
+      for (const [key, cost] of data.keywordCosts) result.keywordCosts.set(key, (result.keywordCosts.get(key) || 0) + cost);
+      for (const [name, primary] of data.primaryByName) result.primaryByName.set(name, primary);
+      for (const [name, value] of Object.entries(sumGoogleConversions(data.conversions, data.primaryByName))) {
+        result.totals[name] = (result.totals[name] || 0) + value;
       }
-      result.current.campaigns.push(...data.current.campaigns);
-      result.current.auction.push(...data.current.auction);
-      result.previous.campaigns.push(...data.previous.campaigns);
-      result.previous.auction.push(...data.previous.auction);
+      if (data.keywordError) result.keywordNote = `Palavras-chave indisponíveis: ${data.keywordError}`;
       result.accounts.push({ id: customerId, name: data.name, ok: true });
     } catch (error) {
       result.accounts.push({ id: customerId, name: null, ok: false, error: describeGoogleAdsError(error).message });
     }
   }));
+  result.spend = result.campaigns.reduce((sum, c) => sum + c.spend, 0);
   return result;
 }
 
@@ -546,30 +408,6 @@ export async function fetchFollowerGains(igUserId, range, token, today) {
   return { value, note: end !== range.end ? 'Hoje ainda não entra: o Instagram libera os seguidores do dia no dia seguinte.' : null };
 }
 
-async function fetchProfileTotals(igUserId, range, token) {
-  const totals = { views: 0, interactions: 0, saves: 0, shares: 0 };
-  let start = range.start;
-  while (start <= range.end) {
-    const chunkEnd = addDays(start, 29) < range.end ? addDays(start, 29) : range.end;
-    const data = await metaGet(`/${igUserId}/insights`, {
-      metric: 'views,total_interactions,saves,shares',
-      metric_type: 'total_value',
-      period: 'day',
-      since: unix(start),
-      until: unix(chunkEnd, true),
-    }, token);
-    for (const item of data.data || []) {
-      const value = num(item.total_value?.value);
-      if (item.name === 'views') totals.views += value;
-      if (item.name === 'total_interactions') totals.interactions += value;
-      if (item.name === 'saves') totals.saves += value;
-      if (item.name === 'shares') totals.shares += value;
-    }
-    start = addDays(chunkEnd, 1);
-  }
-  return totals;
-}
-
 /**
  * Métrica do perfil somada no período (total_value, em blocos de 30 dias). Cada uma é lida
  * sozinha: o Instagram tirou algumas da API (ex.: website_clicks), e a recusa de uma não
@@ -593,27 +431,6 @@ export async function fetchAccountMetric(igUserId, metric, range, token) {
     start = addDays(chunkEnd, 1);
   }
   return total;
-}
-
-const PROFILE_EXTRAS = [
-  { key: 'profileViews', metric: 'profile_views', label: 'visitas ao perfil' },
-  { key: 'bioLinkClicks', metric: 'website_clicks', label: 'cliques no link da bio' },
-];
-
-async function fetchProfileExtras(igUserId, ranges, token) {
-  const out = {};
-  await Promise.all(PROFILE_EXTRAS.map(async ({ key, metric, label }) => {
-    const [current, previous] = await Promise.all([
-      settle(fetchAccountMetric(igUserId, metric, ranges.current, token)),
-      settle(fetchAccountMetric(igUserId, metric, ranges.previous, token)),
-    ]);
-    out[key] = {
-      current: current.value,
-      previous: previous.value,
-      note: current.error ? `O Instagram não liberou ${label} pela API: ${current.error}` : null,
-    };
-  }));
-  return out;
 }
 
 const MEDIA_METRICS = ['reach', 'views', 'saved', 'shares', 'likes', 'comments'];
@@ -690,45 +507,6 @@ export async function settle(promise) {
   try { return { value: await promise, error: null }; } catch (error) { return { value: null, error: error.message }; }
 }
 
-export async function collectInstagram(config, ranges, today) {
-  if (!config.instagramUserId) {
-    return { configured: false, available: false, reason: 'Nenhuma conta do Instagram vinculada a este relatório.' };
-  }
-  let token;
-  let profile;
-  try {
-    ({ token, profile } = await resolveInstagramToken(config.instagramUserId, config.metaAccounts));
-  } catch (error) {
-    return { configured: true, available: false, reason: error.message };
-  }
-  const [followersCurrent, followersPrevious, profileCurrent, profilePrevious, posts, extras] = await Promise.all([
-    settle(fetchFollowerGains(config.instagramUserId, ranges.current, token, today)),
-    settle(fetchFollowerGains(config.instagramUserId, ranges.previous, token, today)),
-    settle(fetchProfileTotals(config.instagramUserId, ranges.current, token)),
-    settle(fetchProfileTotals(config.instagramUserId, ranges.previous, token)),
-    settle(fetchPosts(config.instagramUserId, ranges.current, token)),
-    fetchProfileExtras(config.instagramUserId, ranges, token),
-  ]);
-  const followerResult = (settled) => settled.error
-    ? { value: null, note: `O Instagram recusou a leitura de seguidores: ${settled.error}` }
-    : settled.value;
-  return {
-    configured: true,
-    available: true,
-    username: profile?.username || null,
-    followers: { current: followerResult(followersCurrent), previous: followerResult(followersPrevious) },
-    profile: {
-      current: profileCurrent.value,
-      previous: profilePrevious.value,
-      note: profileCurrent.error ? `O Instagram recusou a leitura do perfil: ${profileCurrent.error}` : null,
-    },
-    profileViews: extras.profileViews,
-    bioLinkClicks: extras.bioLinkClicks,
-    posts: posts.value || [],
-    postsNote: posts.error ? `O Instagram recusou a leitura dos posts: ${posts.error}` : null,
-  };
-}
-
 /* ───────────────────── Opções para a configuração ───────────────────── */
 
 /** Nome do evento do pixel na regra da conversão personalizada (quando houver). */
@@ -755,7 +533,7 @@ export async function collectOptions({ metaAccounts = [], googleAccounts = [] })
         metaGetAll('/me/accounts', { fields: 'name,instagram_business_account{id,username}', limit: 100 }, token, 5).catch(() => []),
       ]);
       const actionCounts = new Map((accountRows.data?.[0]?.actions || []).map(action => [action.action_type, num(action.value)]));
-      const boostedIds = new Set(campaignMeta.filter(isBoostedCampaign).map(c => String(c.id)));
+      const boostedIds = new Set(campaignMeta.filter(c => isBoostedCampaign(c) || isBoostedPostCampaign({ name: c.name, objective: c.objective })).map(c => String(c.id)));
       return {
         accountId,
         name: accountName,
