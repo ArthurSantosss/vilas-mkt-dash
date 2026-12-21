@@ -107,9 +107,9 @@ test('primária usa conversions, secundária usa all_conversions, desconhecida n
 
 test('soma por nome exato: cópia PH - da ação (web) não duplica', () => {
   const rows = [
-    { segments: { conversionActionName: 'Consórcio Market (web) Clique em simular compra' }, metrics: { conversions: 3.4 } },
-    { segments: { conversionActionName: 'PH - simular_compra' }, metrics: { conversions: 3.4 } },
-    { segments: { conversionActionName: 'Consórcio Market (web) Clique em simular compra' }, metrics: { conversions: 1.3 } },
+    { segments: { conversionActionName: 'Consórcio Market (web) simulator_cta_clicked' }, metrics: { conversions: 3.4 } },
+    { segments: { conversionActionName: 'PH - simulator_cta_clicked' }, metrics: { conversions: 3.4 } },
+    { segments: { conversionActionName: 'Consórcio Market (web) simulator_cta_clicked' }, metrics: { conversions: 1.3 } },
   ];
   const totals = sumGoogleConversions(rows, new Map());
   const [simular] = googleEventColumns(DEFAULT_LIVE_EVENTS.google.comprador.slice(0, 1), 470, totals, [], new Map(), new Map());
@@ -118,7 +118,7 @@ test('soma por nome exato: cópia PH - da ação (web) não duplica', () => {
 });
 
 test('palavras-chave ativas com menor custo por conversão do evento (até 5)', () => {
-  const action = 'Consórcio Market (web) Carta publicada';
+  const action = 'Consórcio Market (web) cota_listing_created';
   const kw = (adGroup, id, text, matchType, conversions, status = 'ENABLED', name = action) => ({
     adGroup: { id: adGroup },
     adGroupCriterion: { criterionId: id, status, keyword: { text, matchType } },

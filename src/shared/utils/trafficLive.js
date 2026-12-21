@@ -8,7 +8,7 @@ export const TAB_IDS = ['seguidores', 'google', 'meta'];
  * Eventos padrão do relatório (Consórcio Market). Valem enquanto a configuração não
  * tiver os seus próprios; a tela de configuração grava a lista editada em liveEvents.
  * Meta: action_type do insight (custom.ID = conversão personalizada).
- * Google: nome exato da ação de conversão.
+ * Google: nome exato da ação de conversão na API (é o nome do evento, não o rótulo da tela).
  */
 export const DEFAULT_LIVE_EVENTS = {
   meta: {
@@ -26,15 +26,15 @@ export const DEFAULT_LIVE_EVENTS = {
   },
   google: {
     comprador: [
-      { label: 'Simular compra', key: 'Consórcio Market (web) Clique em simular compra', stage: 'topo' },
-      { label: 'Cota no carrinho', key: 'Consórcio Market (web) Cota adicionada ao carrinho', stage: 'meio' },
-      { label: 'Proposta enviada', key: 'Consórcio Market (web) Pedido de compra enviado', stage: 'fundo' },
+      { label: 'Simular compra', key: 'Consórcio Market (web) simulator_cta_clicked', stage: 'topo' },
+      { label: 'Cota no carrinho', key: 'Consórcio Market (web) cota_added_to_cart', stage: 'meio' },
+      { label: 'Proposta enviada', key: 'Consórcio Market (web) proposal_submitted', stage: 'fundo' },
     ],
     vendedor: [
-      { label: 'Clique em vender carta', key: 'Consórcio Market (web) Clique em vender carta', stage: 'topo' },
+      { label: 'Clique em vender carta', key: 'Consórcio Market (web) sell_cta_clicked', stage: 'topo' },
       { label: 'Preenchimento manual', key: 'PH - preenchimento_manual_completed', stage: 'meio' },
       { label: 'Leitura de extrato', key: 'PH - extrato_leitura_concluida', stage: 'meio' },
-      { label: 'Carta publicada', key: 'Consórcio Market (web) Carta publicada', stage: 'fundo' },
+      { label: 'Carta publicada', key: 'Consórcio Market (web) cota_listing_created', stage: 'fundo' },
     ],
   },
 };
