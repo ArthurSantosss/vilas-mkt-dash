@@ -1,11 +1,11 @@
 import { fmtInt, fmtMoney } from '../../../shared/utils/trafficMetrics';
 import { Note, PeriodCell } from './ui';
 
-/** Posts turbinados ativos lado a lado: uma coluna por post. */
+/** Posts turbinados com veiculação no período, lado a lado; os ativos hoje levam o selo "Ativo". */
 export default function FollowersTab({ data }) {
   const posts = data.followers?.posts || [];
   if (!posts.length) {
-    return <div className="tr-table-box"><p className="tr-empty">Nenhum post turbinado ativo no momento.</p></div>;
+    return <div className="tr-table-box"><p className="tr-empty">Nenhum post turbinado com veiculação no período.</p></div>;
   }
   const rows = [
     { label: 'Período', render: post => <PeriodCell period={post.period} /> },
@@ -23,7 +23,7 @@ export default function FollowersTab({ data }) {
               {posts.map(post => (
                 <th key={post.key} className="h-navy tr-x-post">
                   <span>{post.title}</span>
-                  <span className="tr-pill good">Ativo</span>
+                  {post.active && <span className="tr-pill good">Ativo</span>}
                 </th>
               ))}
             </tr>

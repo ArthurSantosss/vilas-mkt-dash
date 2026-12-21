@@ -117,7 +117,9 @@ async function collectSection(config, section, { mode, range, today }) {
   const meta = await collectMetaLive(config, section, { mode, range, today });
   const base = { window: meta.window, failures: failuresOf(meta.accounts, 'Meta') };
   if (section === 'seguidores') {
-    return { ...base, followers: { posts: meta.groups.map(followerColumn), note: meta.followsNote } };
+    // Só posts com veiculação no período (ativos ou não); ativos primeiro.
+    const posts = meta.groups.filter(g => g.spend > 0).map(followerColumn).sort((a, b) => Number(b.active) - Number(a.active) || b.spend - a.spend);
+    return { ...base, followers: { posts, note: meta.followsNote } };
   }
   return {
     ...base,

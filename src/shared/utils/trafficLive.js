@@ -33,7 +33,6 @@ export const DEFAULT_LIVE_EVENTS = {
     vendedor: [
       { label: 'Clique em vender carta', key: 'Consórcio Market (web) sell_cta_clicked', stage: 'topo' },
       { label: 'Preenchimento manual', key: 'PH - preenchimento_manual_completed', stage: 'meio' },
-      { label: 'Leitura de extrato', key: 'PH - extrato_leitura_concluida', stage: 'meio' },
       { label: 'Carta publicada', key: 'Consórcio Market (web) cota_listing_created', stage: 'fundo' },
     ],
   },
@@ -164,7 +163,8 @@ export function isBoostedPostCampaign({ name, objective, optimizationGoals = [],
  * Soma as linhas diárias por grupo (post ou criativo) e acha o primeiro dia com gasto.
  * ads: [{ id, groupKey, groupName, audience }]; daily: [{ ad_id, date_start, spend, actions, follows }].
  * window: { start, end, lifetime }. Na visão "desde o início" o período de cada grupo vai do
- * primeiro dia com gasto até o fim da janela (ontem); com intervalo escolhido, é o intervalo.
+ * primeiro dia com gasto até o fim da janela (ontem), ou até o último dia com gasto se o grupo
+ * não estiver mais ativo; com intervalo escolhido, é o intervalo. Grupo ativo = algum anúncio ativo.
  */
 export function aggregateGroups(ads, daily, window) {
   const adById = new Map(ads.map(ad => [String(ad.id), ad]));
@@ -173,10 +173,12 @@ export function aggregateGroups(ads, daily, window) {
     if (!groups.has(ad.groupKey)) {
       groups.set(ad.groupKey, {
         key: ad.groupKey, name: ad.groupName, audience: ad.audience ?? null,
-        spend: 0, actions: {}, follows: null, firstSpend: null, adIds: [],
+        spend: 0, actions: {}, follows: null, firstSpend: null, lastSpend: null, active: false, adIds: [],
       });
     }
-    groups.get(ad.groupKey).adIds.push(String(ad.id));
+    const group = groups.get(ad.groupKey);
+    group.adIds.push(String(ad.id));
+    if (ad.active) group.active = true;
   }
   for (const row of daily) {
     const ad = adById.get(String(row.ad_id));
@@ -187,10 +189,12 @@ export function aggregateGroups(ads, daily, window) {
     for (const [key, value] of Object.entries(row.actions || {})) group.actions[key] = (group.actions[key] || 0) + num(value);
     if (row.follows != null) group.follows = (group.follows ?? 0) + num(row.follows);
     if (spend > 0 && row.date_start && (!group.firstSpend || row.date_start < group.firstSpend)) group.firstSpend = row.date_start;
+    if (spend > 0 && row.date_start && (!group.lastSpend || row.date_start > group.lastSpend)) group.lastSpend = row.date_start;
   }
   return [...groups.values()].map(group => {
     const start = window.lifetime ? group.firstSpend : window.start;
-    const period = start && start <= window.end ? { start, end: window.end, days: countDays(start, window.end) } : null;
+    const end = window.lifetime && !group.active && group.lastSpend ? group.lastSpend : window.end;
+    const period = start && start <= end ? { start, end, days: countDays(start, end) } : null;
     return { ...group, period };
   }).sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name, 'pt-BR'));
 }
@@ -215,6 +219,7 @@ export function followerColumn(group) {
   return {
     key: group.key,
     title: group.name,
+    active: Boolean(group.active),
     period: group.period,
     spend: group.spend,
     follows,

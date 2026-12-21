@@ -37,8 +37,8 @@ test('post turbinado: nome, objetivo + otimização, ou marcação na configura�
 
 test('desde o início: soma por post e período do 1º dia com gasto até ontem', () => {
   const ads = [
-    { id: '1', groupKey: 'meta:10', groupName: 'Post do Instagram: A' },
-    { id: '2', groupKey: 'meta:10', groupName: 'Post do Instagram: A' },
+    { id: '1', groupKey: 'meta:10', groupName: 'Post do Instagram: A', active: true },
+    { id: '2', groupKey: 'meta:10', groupName: 'Post do Instagram: A', active: false },
   ];
   const daily = [
     { ad_id: '1', date_start: '2026-12-01', spend: '0', actions: {}, follows: 0 },
@@ -142,9 +142,9 @@ test('palavras-chave ativas com menor custo por conversão do evento (até 5)', 
 
 /* ───────────── Configuração e período ───────────── */
 
-test('eventos padrão do vendedor no Google trazem os 2 novos eventos de meio', () => {
+test('eventos padrão do vendedor no Google trazem Preenchimento manual, sem Leitura de extrato', () => {
   const config = normalizeTrafficConfig({ metaAccounts: ['act_1036091609039870'], audiences: [{ id: 'comprador', label: 'Comprador' }, { id: 'vendedor', label: 'Vendedor' }] });
-  assert.deepEqual(config.liveEvents.google.vendedor.map(e => e.label), ['Clique em vender carta', 'Preenchimento manual', 'Leitura de extrato', 'Carta publicada']);
+  assert.deepEqual(config.liveEvents.google.vendedor.map(e => e.label), ['Clique em vender carta', 'Preenchimento manual', 'Carta publicada']);
   assert.equal(config.liveEvents.meta.vendedor[1].key, 'custom.1780648063223499');
   assert.deepEqual(config.googleCampaigns, []);
   const edited = normalizeLiveEvents({ meta: { vendedor: [{ label: 'Novo', key: 'custom.9', stage: 'meio' }, { label: 'sem chave' }] } });
@@ -167,7 +167,27 @@ test('eventos padrão casam pelo nome quando o id do público é outro; Comprado
   const { sortAudiences } = await import('../src/shared/utils/trafficLive.js');
   const audiences = [{ id: 'novo-funil', label: 'Vendedor' }, { id: 'novo-funil-2', label: 'Comprador' }];
   const config = normalizeTrafficConfig({ metaAccounts: ['act_1036091609039870'], audiences });
-  assert.equal(config.liveEvents.google['novo-funil'].length, 4);
+  assert.equal(config.liveEvents.google['novo-funil'].length, 3);
   assert.equal(config.liveEvents.meta['novo-funil-2'][0].label, 'Simular compra');
   assert.deepEqual(sortAudiences(audiences).map(a => a.label), ['Comprador', 'Vendedor']);
+});
+
+test('post encerrado entra com o período até o último dia com gasto e sem selo de ativo', () => {
+  const ads = [
+    { id: '1', groupKey: 'meta:1', groupName: 'Post do Instagram: ativo', active: true },
+    { id: '2', groupKey: 'meta:2', groupName: 'Post do Instagram: encerrado', active: false },
+    { id: '3', groupKey: 'meta:3', groupName: 'Post do Instagram: sem gasto', active: false },
+  ];
+  const daily = [
+    { ad_id: '1', date_start: '2026-12-10', spend: '50', actions: {}, follows: 10 },
+    { ad_id: '2', date_start: '2026-12-01', spend: '30', actions: {}, follows: 6 },
+    { ad_id: '2', date_start: '2026-12-05', spend: '20', actions: {}, follows: 4 },
+  ];
+  const groups = aggregateGroups(ads, daily, { start: '2026-11-01', end: '2026-12-20', lifetime: true });
+  const byKey = Object.fromEntries(groups.map(g => [g.key, followerColumn(g)]));
+  assert.equal(byKey['meta:1'].active, true);
+  assert.deepEqual(byKey['meta:1'].period, { start: '2026-12-10', end: '2026-12-20', days: 11 });
+  assert.equal(byKey['meta:2'].active, false);
+  assert.deepEqual(byKey['meta:2'].period, { start: '2026-12-01', end: '2026-12-05', days: 5 });
+  assert.equal(byKey['meta:3'].spend, 0); // sem veiculação: o servidor tira da aba
 });

@@ -91,15 +91,16 @@
 .tr-alert p { margin: 0; }
 .tr-audience { font-size: 20px; margin-bottom: 12px; }
 
-/* Tabelas: cabeçalho azul-marinho; colunas de evento coloridas pela etapa do funil */
+/* Tabelas: cores do site da Consórcio Market. Colunas comuns em lavanda; eventos pela etapa
+   do funil: topo verde-água, meio roxo, fundo azul-marinho (só a cor distingue as etapas). */
 .tr-table-box { overflow-x: auto; border: 1px solid var(--tr-border); border-radius: 16px; background: var(--tr-card); }
 .tr-x { width: 100%; border-collapse: collapse; font-size: 14px; }
-.tr-x thead th { color: #fff; font-size: 13px; font-weight: 700; text-align: center; padding: 12px 14px; border: 1px solid rgba(255, 255, 255, .18); vertical-align: middle; min-width: 130px; }
+.tr-x thead th { color: var(--tr-text); font-size: 13px; font-weight: 700; text-align: center; padding: 12px 14px; border: 1px solid rgba(20, 24, 63, .08); vertical-align: middle; min-width: 130px; }
 .tr-x thead th:first-child { text-align: left; }
-.tr-x .h-navy { background: #1a3a5c; }
-.tr-x .h-top { background: #245b8a; }
-.tr-x .h-mid { background: #3d6f4a; }
-.tr-x .h-bot { background: #8a4b1f; }
+.tr-x .h-navy { background: var(--tr-lavender); color: var(--tr-text); }
+.tr-x .h-top { background: var(--tr-teal); color: var(--tr-text); }
+.tr-x .h-mid { background: var(--tr-purple); color: #fff; }
+.tr-x .h-bot { background: var(--tr-text); color: #fff; }
 .tr-x-post span:first-child { display: block; font-weight: 700; line-height: 1.35; white-space: normal; max-width: 260px; margin: 0 auto 6px; }
 .tr-x-group { text-transform: none; letter-spacing: .01em; }
 .tr-x tbody th { text-align: left; font-weight: 600; color: var(--tr-text-2); padding: 12px 14px; border-bottom: 1px solid var(--tr-border); background: #FAFBFD; white-space: nowrap; vertical-align: top; }

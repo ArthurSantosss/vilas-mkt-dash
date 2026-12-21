@@ -143,11 +143,14 @@ async function fetchMetaCampaignMeta(accountId, token) {
   }
 }
 
-/** Só anúncios ativos (anúncio, conjunto e campanha veiculando). */
-async function fetchActiveAds(accountId, token) {
+// Sem filtro explícito a API esconde arquivados: a aba Seguidores precisa de posts já encerrados.
+const AD_STATUSES = ['ACTIVE', 'PAUSED', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED', 'ARCHIVED', 'IN_PROCESS', 'WITH_ISSUES', 'DISAPPROVED', 'PENDING_REVIEW', 'PREAPPROVED', 'PENDING_BILLING_INFO'];
+
+/** ACTIVE = anúncio, conjunto e campanha veiculando hoje. onlyActive: só esses. */
+async function fetchAds(accountId, token, onlyActive) {
   return metaGetAll(`/${accountId}/ads`, {
-    fields: 'id,name,campaign_id,adset{optimization_goal}',
-    effective_status: JSON.stringify(['ACTIVE']),
+    fields: 'id,name,campaign_id,effective_status,adset{optimization_goal}',
+    effective_status: JSON.stringify(onlyActive ? ['ACTIVE'] : AD_STATUSES),
     limit: 200,
   }, token, 20);
 }
@@ -219,7 +222,7 @@ export async function collectMetaLive(config, section, { mode, range, today }) {
   await Promise.all(config.metaAccounts.map(async (accountId) => {
     try {
       const { token, accountName } = await resolveWorkingToken(accountId);
-      const [campaignMeta, activeAds] = await Promise.all([fetchMetaCampaignMeta(accountId, token), fetchActiveAds(accountId, token)]);
+      const [campaignMeta, activeAds] = await Promise.all([fetchMetaCampaignMeta(accountId, token), fetchAds(accountId, token, section !== 'seguidores')]);
       const campaignById = new Map(campaignMeta.map(c => [String(c.id), c]));
       const goals = new Map();
       for (const ad of activeAds) {
@@ -240,12 +243,13 @@ export async function collectMetaLive(config, section, { mode, range, today }) {
         const campaign = campaignById.get(campaignId) || {};
         if (section === 'seguidores') {
           if (!boosted(campaignId)) continue;
-          picked.push({ id: String(ad.id), groupKey: `meta:${campaignId}`, groupName: campaign.name || `Campanha ${campaignId}`, campaignId });
+          // Todos os posts com veiculação no período; os ativos hoje ganham o selo "Ativo".
+          picked.push({ id: String(ad.id), groupKey: `meta:${campaignId}`, groupName: campaign.name || `Campanha ${campaignId}`, campaignId, active: ad.effective_status === 'ACTIVE' });
         } else {
           const audience = config.campaignAudience[`meta:${campaignId}`];
           if (boosted(campaignId) || !audienceIds.has(audience)) continue;
           const name = String(ad.name || `Anúncio ${ad.id}`).trim().replace(/\s+/g, ' ');
-          picked.push({ id: String(ad.id), groupKey: `${audience}|${creativeKey(name)}`, groupName: name, audience, campaignId });
+          picked.push({ id: String(ad.id), groupKey: `${audience}|${creativeKey(name)}`, groupName: name, audience, campaignId, active: true });
         }
       }
       const campaigns = [...new Set(picked.map(ad => ad.campaignId))].map(id => campaignById.get(id)).filter(Boolean);
